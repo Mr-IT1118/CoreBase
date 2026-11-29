@@ -878,12 +878,27 @@ static void DrawBookIcon(float x, float y, float size, D2D1_COLOR_F c)
     Line(x + size * 0.64f, y + size - 3.0f, x + size * 0.80f, y + size - 3.0f, c, 1.0f);
 }
 
-static void DrawMiniGpuIcon(float x, float y, float w, float h, D2D1_COLOR_F c)
+static void DrawChipIcon(float x, float y, float size, D2D1_COLOR_F c)
 {
-    StrokeRRect(x, y, x + w, y + h, 2.0f, c, 1.0f);
-    Circle(x + w * 0.30f, y + h * 0.50f, h * 0.20f, Alpha(c, 0.65f));
-    Circle(x + w * 0.70f, y + h * 0.50f, h * 0.20f, Alpha(c, 0.65f));
-    Line(x + w * 0.38f, y + h * 0.18f, x + w * 0.62f, y + h * 0.82f, Alpha(c, 0.45f), 0.8f);
+    // 简洁的处理器芯片轮廓：方形芯片 + 四周引脚 + 中央核心
+    float pin = size * 0.18f;
+    D2D1_RECT_F body = D2D1::RectF(x + pin, y + pin, x + size - pin, y + size - pin);
+    StrokeRRect(body, size * 0.13f, c, 1.2f);
+    FillRRect(x + size * 0.36f, y + size * 0.36f,
+        x + size * 0.64f, y + size * 0.64f, size * 0.05f, Alpha(c, 0.55f));
+
+    for (int i = 0; i < 3; ++i)
+    {
+        float px = x + size * (0.34f + i * 0.16f);
+        Line(px, y, px, y + pin, Alpha(c, 0.9f), 1.0f);
+        Line(px, y + size - pin, px, y + size, Alpha(c, 0.9f), 1.0f);
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        float py = y + size * (0.40f + i * 0.20f);
+        Line(x, py, x + pin, py, Alpha(c, 0.9f), 1.0f);
+        Line(x + size - pin, py, x + size, py, Alpha(c, 0.9f), 1.0f);
+    }
 }
 
 static void DrawFilterIcon(float cx, float cy, float size, D2D1_COLOR_F c)
@@ -1268,6 +1283,14 @@ static void NavigateTo(Page target)
 
 static void BuildSideRows(std::vector<SideRow>& rows, float& contentHeight);
 
+static bool SidebarRowHit(const SideRow& row, const D2D1_POINT_2F& p)
+{
+    if (p.x < row.rect.left || p.x > row.rect.right) return false;
+    float top = std::max(row.rect.top, SIDE_TOP);
+    float bottom = std::min(row.rect.bottom, SIDE_BOTTOM);
+    return bottom > top && p.y >= top && p.y <= bottom;
+}
+
 static void UpdateHoverTargets()
 {
     g_homeHover = -1;
@@ -1341,8 +1364,7 @@ static void UpdateHoverTargets()
         for (int i = 0; i < (int)rows.size(); ++i)
         {
             const auto& row = rows[i];
-            if (row.rect.top < SIDE_TOP || row.rect.bottom > SIDE_BOTTOM) continue;
-            if (InRect(row.rect, g_mouse)) { g_sideHoverRow = i; break; }
+            if (SidebarRowHit(row, g_mouse)) { g_sideHoverRow = i; break; }
         }
     }
 
@@ -1954,7 +1976,8 @@ static void DrawSidebar()
                 ? Accent()
                 : Col(110, 143, 167, hovered ? 220 : 160);
 
-            DrawMiniGpuIcon(row.rect.left + 19.0f, row.rect.top + 8.0f, 15.0f, 10.0f, iconColor);
+            DrawChipIcon(row.rect.left + 19.0f, row.rect.top + 6.0f,
+                15.0f, iconColor);
             Wrapped(item, g_fonts.sideItem,
                 D2D1::RectF(row.rect.left + 43.0f, row.rect.top + 4.0f,
                     row.rect.right - 41.0f, row.rect.bottom - 3.0f),
@@ -2229,45 +2252,75 @@ static void DrawCard(int slot)
     auto box = CardSlotRect(slot);
     auto accent = Accent();
 
-    // 切换系列/形态时，新结果按行列轻微错峰淡入并上浮。
+    // 切换系列/形态时，新结果按行列轻微错峰淡入，并带一点动态拖影。
     float delay = std::min(0.28f, (slot % 6) * 0.035f + (slot / 6) * 0.015f);
     float local = Clamp01((g_gridReveal - delay) / std::max(0.01f, 1.0f - delay));
     float enter = CardEnter(slot) * EaseOutCubic(local);
     if (enter <= 0.001f) return;
 
     float x = box.left, y = box.top;
+    float cx = (box.left + box.right) * 0.5f;
+    float cy = (box.top + box.bottom) * 0.5f;
+    float scale = 0.97f + 0.03f * enter;
+    float slideY = -static_cast<float>(g_gridRevealDir) * (1.0f - enter) * 20.0f;
+    float dir = static_cast<float>(g_gridRevealDir);
+
+    auto paintCard = [&]()
+    {
+        FillRRect(box, 14, Col(22,28,43));
+        StrokeRRect(box, 14, card.hover > 0.01f ? Alpha(accent,0.25f + 0.65f * card.hover) : Col(51,61,81), 1.2f);
+        Text(card.item->form_factor, g_fonts.tag, {x+18,y+12,box.right-18,y+32}, accent);
+        Wrapped(card.item->model, g_fonts.specValue, {x+18,y+38,box.right-16,y+90}, Col(241,246,254));
+
+        if (g_cpu) DrawCpuArt(x+68,y+154,accent);
+        else DrawGpuArt({x+8,y+106,x+132,y+198},accent,card.hover,card.hover);
+        for (int i = 0; i < 3; ++i)
+        {
+            float top = y + 88 + 44.0f * i;
+            Text(card.specs[i].first, g_fonts.specLabel, {x+142,top,box.right-7,top+18},Col(156,168,191));
+            Text(card.specs[i].second, g_fonts.specValue, {x+142,top+15,box.right-6,top+42},Col(231,239,250));
+        }
+    };
+
     D2D1_MATRIX_3X2_F saved{};
     if (enter < 0.999f)
     {
         g_rt->GetTransform(&saved);
-        float cx = (box.left + box.right) * 0.5f;
-        float cy = (box.top + box.bottom) * 0.5f;
-        float scale = 0.97f + 0.03f * enter;
-        float slideY = -static_cast<float>(g_gridRevealDir) * (1.0f - enter) * 20.0f;
-        D2D1::Matrix3x2F cardT =
-            D2D1::Matrix3x2F::Translation(0.0f, slideY) *
-            D2D1::Matrix3x2F::Translation(cx, cy) *
-            D2D1::Matrix3x2F::Scale(scale, scale) *
-            D2D1::Matrix3x2F::Translation(-cx, -cy);
-        g_rt->SetTransform(cardT * saved);
+        auto placeCard = [&](float offsetY, float s)
+        {
+            D2D1::Matrix3x2F cardT =
+                D2D1::Matrix3x2F::Translation(0.0f, offsetY) *
+                D2D1::Matrix3x2F::Translation(cx, cy) *
+                D2D1::Matrix3x2F::Scale(s, s) *
+                D2D1::Matrix3x2F::Translation(-cx, -cy);
+            g_rt->SetTransform(cardT * saved);
+        };
+
+        // 轻量动态拖影，模拟运动模糊；只在切换/入场动画期间绘制。
+        float trail = enter * (1.0f - enter) * 4.0f;
+        if (trail > 0.01f)
+        {
+            placeCard(slideY - dir * 10.0f, scale - 0.006f);
+            PushLayer(trail * 0.08f);
+            paintCard();
+            PopLayer();
+
+            placeCard(slideY - dir * 5.0f, scale - 0.003f);
+            PushLayer(trail * 0.13f);
+            paintCard();
+            PopLayer();
+        }
+
+        placeCard(slideY, scale);
+        PushLayer(enter);
+        paintCard();
+        PopLayer();
+        g_rt->SetTransform(saved);
     }
-
-    if (enter < 1) PushLayer(enter);
-    FillRRect(box, 14, Col(22,28,43));
-    StrokeRRect(box, 14, card.hover > 0.01f ? Alpha(accent,0.25f + 0.65f * card.hover) : Col(51,61,81), 1.2f);
-    Text(card.item->form_factor, g_fonts.tag, {x+18,y+12,box.right-18,y+32}, accent);
-    Wrapped(card.item->model, g_fonts.specValue, {x+18,y+38,box.right-16,y+90}, Col(241,246,254));
-
-    if (g_cpu) DrawCpuArt(x+68,y+154,accent);
-    else DrawGpuArt({x+8,y+106,x+132,y+198},accent,card.hover,card.hover);
-    for (int i = 0; i < 3; ++i)
+    else
     {
-        float top = y + 88 + 44.0f * i;
-        Text(card.specs[i].first, g_fonts.specLabel, {x+142,top,box.right-7,top+18},Col(156,168,191));
-        Text(card.specs[i].second, g_fonts.specValue, {x+142,top+15,box.right-6,top+42},Col(231,239,250));
+        paintCard();
     }
-    if (enter < 1) PopLayer();
-    if (enter < 0.999f) g_rt->SetTransform(saved);
 }
 
 struct DetailTile
@@ -2476,7 +2529,7 @@ static void DrawEmptyState()
     float cx = (CONTENT_L + CONTENT_R) * 0.5f;
     Ring(cx, cy - 36.0f, 40.0f, Col(105, 120, 143, 50), 1.0f);
     Ring(cx, cy - 36.0f, 31.0f, Col(105, 120, 143, 26), 1.0f);
-    DrawMiniGpuIcon(cx - 24.0f, cy - 51.0f, 48.0f, 28.0f, Col(137, 155, 178, 185));
+    DrawChipIcon(cx - 20.0f, cy - 58.0f, 40.0f, Col(137, 155, 178, 185));
 
     Text((g_cards.empty() ? L"此类别暂无本地数据" : L"没有找到匹配的硬件"), g_fonts.emptyTitle,
         D2D1::RectF(cx - 300.0f, cy + 8.0f, cx + 300.0f, cy + 38.0f),
@@ -2932,8 +2985,7 @@ static void HandleLibraryClick(const D2D1_POINT_2F& p)
         BuildSideRows(rows, contentH);
         for (const auto& row : rows)
         {
-            if (row.rect.top < SIDE_TOP || row.rect.bottom > SIDE_BOTTOM) continue;
-            if (InRect(row.rect, p))
+            if (SidebarRowHit(row, p))
             {
                 HandleSidebarClick(row);
                 return;
@@ -3030,6 +3082,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         break;
     }
 
+
     case WM_SIZE:
     {
         if (wParam == SIZE_MINIMIZED) break;
@@ -3076,6 +3129,21 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
             return TRUE;
         }
         break;
+
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONUP:
+        if (wParam == HTSYSMENU) return 0;
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
+
+    case WM_NCRBUTTONDOWN:
+    case WM_NCRBUTTONUP:
+        if (wParam == HTSYSMENU || wParam == HTCAPTION) return 0;
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
+
+    case WM_SYSCOMMAND:
+        if ((wParam & 0xFFF0) == SC_MOUSEMENU || (wParam & 0xFFF0) == SC_KEYMENU)
+            return 0;
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
 
     case WM_MOUSEMOVE:
     {
