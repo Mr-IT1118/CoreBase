@@ -7,7 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -29,6 +29,197 @@ AMD_SAMPLE = json.loads(r'''{"items":[
 
 def table(rows):
     return [[{"text": text, "link": None} for text in row] for row in rows]
+
+
+# Selected product table cells, observed 2026-11-29 UTC. Test samples only.
+# Neither NVIDIA product table supplied the memory type on that date.
+H100_TABLE = [
+    ["", "H100 SXM", "H100 NVL"],
+    ["GPU Memory", "80GB", "94GB"],
+    ["GPU Memory Bandwidth", "3.35TB/s", "3.9TB/s"],
+    ["Max Thermal Design Power (TDP)", "Up to 700W (configurable)", "350-400W (configurable)"],
+    ["Interconnect", "NVIDIA NVLink™: 900GB/s PCIe Gen5: 128GB/s",
+     "NVIDIA NVLink: 600GB/s PCIe Gen5: 128GB/s"],
+]
+H200_TABLE = [
+    ["", "H200 SXM¹", "H200 NVL¹"],
+    ["GPU Memory", "141GB", "141GB"],
+    ["GPU Memory Bandwidth", "4.8TB/s", "4.8TB/s"],
+    ["Max Thermal Design Power (TDP)", "Up to 700W (configurable)", "Up to 600W (configurable)"],
+]
+
+
+class DataCenterTests(unittest.TestCase):
+    def parse(self, rows, index=0):
+        return collector.parse_nvidia_datacenter([table(rows)], collector.NVIDIA_DATACENTER_URLS[index])
+
+    def test_supported_variants_and_unknown_specs(self):
+        h100 = [*H100_TABLE, ["Memory Type", "HBM3", "HBM3"]]
+        h200 = [H200_TABLE[0], ["GPU Memory", "141GB HBM3e", "141GB HBM3e"], *H200_TABLE[2:]]
+        first, warnings = self.parse(h100)
+        second, other_warnings = self.parse(h200, 1)
+        self.assertEqual(warnings + other_warnings, [])
+        rows = first + second
+        self.assertEqual([r["product_id"] for r in rows], [
+            "nvidia-nvidia-h100-sxm-80gb-hbm3", "nvidia-nvidia-h100-nvl-94gb-hbm3",
+            "nvidia-nvidia-h200-sxm-141gb-hbm3e", "nvidia-nvidia-h200-nvl-141gb-hbm3e",
+        ])
+        self.assertEqual(first[0]["model"], "NVIDIA H100 SXM [80 GB HBM3]")
+        self.assertEqual(first[0]["pcie_interface"], "PCIe Gen 5")
+        self.assertEqual([r["bandwidth_gbps"] for r in rows], [3350, 3900, 4800, 4800])
+        self.assertEqual([r["tdp_w"] for r in rows], [700, None, 700, 600])
+        for i, row in enumerate(rows):
+            self.assertEqual((row["series"], row["form_factor"], row["source_url"]),
+                             ("H Series", "Data Center", collector.NVIDIA_DATACENTER_URLS[i // 2]))
+            for field in ("bus_bits", "compute_units", "architecture", "base_clock_mhz", "release_year"):
+                self.assertIsNone(row[field])
+        with tempfile.TemporaryDirectory() as folder, patch.object(database, "DB_PATH", Path(folder) / "gpu.db"):
+            database.save_gpus(rows, brand="nvidia")
+            before = database.get_gpus("Data Center")
+            self.assertEqual(len(before), 4)
+            self.assertEqual({row["series"] for row in before}, {"H Series"})
+            self.assertEqual(before[1]["product_id"], "nvidia-h100-sxm-80gb-hbm3")
+            self.assertEqual(database.get_gpus(), [])
+            for term, count in (("h100", 2), ("hbm3e", 2), ("80gb", 1)):
+                self.assertEqual(len(database.search_hardware(term)), count)
+            # Make the old update time deterministic even on a coarse system clock.
+            with closing(database.connect()) as db, db:
+                db.execute("UPDATE gpus SET updated_at='2000-01-01T00:00:00.000Z'")
+            database.save_gpus(rows, brand="nvidia")
+            after = database.get_gpus("Data Center")
+            self.assertEqual([r["created_at"] for r in before], [r["created_at"] for r in after])
+            self.assertTrue(all(r["updated_at"] >= r["created_at"] for r in after))
+
+    def test_incomplete_and_misaligned_tables(self):
+        for rows in (H100_TABLE, H200_TABLE):
+            with self.assertRaisesRegex(ValueError, "Ambiguous memory type"):
+                self.parse(rows)
+        rows, warnings = self.parse([*H100_TABLE, ["Memory Type", "", "HBM3"]])
+        self.assertEqual(len(rows), 1)
+        self.assertIn("H100 SXM: Ambiguous memory type", warnings[0])
+        for rows, reason in (([["", "GeForce RTX 3080"]], "header not found"),
+                             ([H100_TABLE[0]], "missing GPU Memory"),
+                             ([H100_TABLE[0], ["GPU Memory", "94GB HBM3"]], "alignment")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.parse(rows)
+        rows, _ = self.parse([["", "NVIDIA H100 NVL"], ["GPU Memory", "94 GB HBM3"],
+                              ["Memory Bus", "6,016 bits"], ["CUDA Cores", "1,024"]])
+        self.assertEqual((rows[0]["bus_bits"], rows[0]["compute_units"]), (6016, 1024))
+        self.assertIsNone(rows[0]["bandwidth_gbps"])
+        self.assertIsNone(rows[0]["tdp_w"])
+        with self.assertRaisesRegex(ValueError, "memory interface"):
+            collector.records("nvidia", "GeForce", "8 GB GDDR6", "", collector.NVIDIA_URL)
+
+    def test_units(self):
+        for text, value in (("3.35 TB/s", 3350), ("3,350 GB/s", 3350), ("4.8TB/sec", 4800),
+                            ("101TB/s", None), ("320 Gb/s", None)):
+            self.assertEqual(collector.parse_bandwidth_gbps(text), value)
+        for kind in ("HBM2", "HBM2e", "HBM3", "HBM3e"):
+            self.assertEqual(collector.memory_variants("141GB " + kind), [(141 * 1024, kind.upper())])
+
+
+class NvidiaCatalogUnitTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "catalog.json"
+        location = patch.object(collector, "CATALOG_PATH", self.path)
+        location.start()
+        self.addCleanup(location.stop)
+        self.desktop = dict(model="GeForce 8800 GT", series="GeForce 8 Series", form_factor="Desktop",
+                            memory="512 MB GDDR3", bus="256-bit", source_url="https://example.org/8800")
+        self.compute = dict(model="H100 SXM", series="H Series", form_factor="Data Center",
+                            memory="80 GB HBM3", source_url="https://example.org/h100")
+
+    def load(self, entries):
+        self.path.write_text(json.dumps(entries), encoding="utf-8")
+        return collector.load_nvidia_catalog()
+
+    def test_capacity_and_record_identity(self):
+        for memory, size, kind in (("512 MB GDDR3", 512, "GDDR3"), ("896 MB GDDR3", 896, "GDDR3"),
+                                   ("1.5 GB GDDR5", 1536, "GDDR5")):
+            with self.subTest(memory=memory):
+                self.assertEqual(collector.memory_variants(memory), [(size, kind)])
+        for memory in ("1.3 GB GDDR5", "0 MB GDDR3", "2048 GB HBM3"):
+            with self.subTest(memory=memory), self.assertRaisesRegex(ValueError, "Invalid memory capacity"):
+                collector.memory_variants(memory)
+        for memory, suffix, gb in (("512 MB GDDR3", "512mb-gddr3", None), ("8 GB GDDR6", "8gb-gddr6", 8)):
+            row, = collector.records("nvidia", "Example", memory, "256-bit", collector.NVIDIA_URL)
+            self.assertEqual(row["product_id"], "nvidia-nvidia-example-" + suffix)
+            self.assertEqual(row["model"], f"NVIDIA Example [{memory}]")
+            self.assertEqual(row["vram_gb"], gb)
+
+    def test_missing_malformed_and_non_array(self):
+        for content in (None, "[", "{}"):
+            with self.subTest(content=content):
+                if content is not None:
+                    self.path.write_text(content, encoding="utf-8")
+                rows, skipped = collector.load_nvidia_catalog()
+                self.assertEqual(rows, [])
+                warning, = skipped
+                self.assertTrue(warning.startswith("catalog: "))
+                if content is None:
+                    self.assertIn(self.path.name, warning)
+                if content == "{}":
+                    self.assertIn("expected an array", warning)
+
+    def test_bad_entry_skips_only_that_variant(self):
+        for change, reason in (({"memory": None}, "missing or invalid memory"),
+                               ({"source_url": None}, "missing or invalid source_url"),
+                               ({"bus": None}, "Missing or ambiguous memory interface"),
+                               ({"source_url": "http://example.org"}, "expected HTTPS source_url"),
+                               ({"tdp_w": "105W"}, "invalid tdp_w"),
+                               ({"form_factor": "Mobile"}, "invalid form_factor"),
+                               ({"memory": "512 MB / 1 GB GDDR3"}, "expected one memory variant")):
+            with self.subTest(change=change):
+                rows, skipped = self.load([{**self.desktop, **change}, self.compute])
+                valid, = rows
+                self.assertIsNone(valid["bus_bits"])
+                self.assertIsNone(valid["base_clock_mhz"])
+                warning, = skipped
+                self.assertIn("catalog: GeForce 8800 GT: " + reason, warning)
+        with self.assertRaisesRegex(ValueError, "Duplicate catalog product ID"):
+            self.load([self.desktop, self.desktop])
+        with self.assertRaisesRegex(ValueError, "Duplicate catalog product ID"):
+            self.load([dict(self.compute, model="A100", memory="80 GB HBM2E"),
+                       dict(self.compute, model="A100 80GB", memory="80 GB HBM2E")])
+
+    def test_capacity_mismatch_keeps_catalog_variant(self):
+        rows, skipped = self.load([self.compute, dict(self.compute, model="H100 NVL", memory="96 GB HBM3")])
+        self.assertEqual(skipped, [])
+        types = {("h100 sxm", 80 * 1024): "HBM3", ("h100 nvl", 96 * 1024): "HBM3"}
+        online, warnings = collector.parse_nvidia_datacenter([table(H100_TABLE)], collector.NVIDIA_DATACENTER_URLS[0], types)
+        self.assertEqual(len(online), 1)
+        warning, = warnings
+        self.assertIn("H100 NVL: Catalog capacity mismatch", warning)
+        self.assertCountEqual([r["vram_gb"] for r in collector.merge_nvidia(online, rows)], [80, 96])
+
+    def test_explicit_page_type_supersedes_catalog_type(self):
+        rows, _ = self.load([dict(self.compute, memory="80 GB HBM3E")])
+        online, skipped = collector.parse_nvidia_datacenter(
+            [table([*H100_TABLE, ["Memory Type", "HBM3", "HBM3"]])],
+            collector.NVIDIA_DATACENTER_URLS[0], {("h100 sxm", 80 * 1024): "HBM3E"})
+        self.assertEqual(skipped, ["H100 SXM: catalog conflict: HBM3E vs page HBM3"])
+        self.assertEqual(collector.merge_nvidia(online, rows), online)
+
+    def test_merge_priority_and_conflicts(self):
+        catalog, _ = self.load([self.desktop, dict(self.compute, architecture="Hopper", tdp_w=600)])
+        old_card, compute = catalog
+        live = dict(compute, source_url=collector.NVIDIA_DATACENTER_URLS[0], tdp_w=700,
+                    architecture=None, form_factor=None, series="Other")
+        other, = collector.records("nvidia", "GeForce RTX 3070", "8 GB GDDR6", "256-bit", collector.NVIDIA_URL)
+        combined = collector.merge_nvidia([live, other], catalog)
+        self.assertCountEqual(combined, [old_card, dict(compute, source_url=live["source_url"], tdp_w=700), other])
+        with self.assertRaisesRegex(ValueError, "Conflicting product ID"):
+            collector.merge_nvidia([other, dict(other, bus_bits=128)], catalog)
+        with self.assertRaisesRegex(ValueError, "Conflicting product ID"):
+            collector.merge_nvidia([live, dict(live, architecture="Hopper")], catalog)
+        # A merge error must reach the synchronization boundary, even with a usable local catalog.
+        with patch.object(collector, "navigate"), patch.object(collector, "wait_for_tables"), \
+             patch.object(collector, "parse_nvidia", return_value=([other, dict(other, bus_bits=128)], [])), \
+             patch.object(collector, "parse_nvidia_datacenter", return_value=([], [])), \
+             self.assertRaisesRegex(ValueError, "Conflicting product ID"):
+            collector.collect_nvidia(Mock())
 
 
 class AmdTests(unittest.TestCase):

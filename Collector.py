@@ -1,7 +1,6 @@
 """CoreBase official GPU collector. Requires: pip install playwright.
 
-Returns validated desktop GPU specifications consumed by the CoreBase database layer.
-Only complete desktop GPU records are returned. No guessed specifications.
+Returns validated desktop and data center GPU specifications for the CoreBase database.
 """
 
 import json
@@ -15,8 +14,15 @@ from html import unescape
 from pathlib import Path
 from urllib.parse import urlparse
 
+from database import MEMORY, _normalize, capacity_unit
+
 LOG = logging.getLogger(__name__)
+CATALOG_PATH = Path(__file__).with_name("nvidia_catalog.json")
 NVIDIA_URL = "https://www.nvidia.com/en-us/geforce/graphics-cards/compare/"
+NVIDIA_DATACENTER_URLS = (
+    "https://www.nvidia.com/en-us/data-center/h100/",
+    "https://www.nvidia.com/en-us/data-center/h200/",
+)
 AMD_URL = "https://www.amd.com/en/products/specifications/graphics.html"
 INTEL_URL = "https://www.intel.com/content/www/us/en/ark/products/series/227960/intel-arc-dedicated-graphics-family.html"
 AMD_DATA_SELECTOR = '.cmp-product-specs-table[data-json]'
@@ -109,11 +115,11 @@ def parse_bandwidth_gbps(value):
     text = _clean_optional(value)
     if not text:
         return None
-    match = re.fullmatch(rf"(?i:up to )?({_WHOLE_NUMBER}(?:\.\d+)?)\s*GB(?:/s(?:ec)?|ps)", text)
+    match = re.fullmatch(rf"(?i:up to )?({_WHOLE_NUMBER}(?:\.\d+)?)\s*(GB|TB)(?:/s(?:ec)?|ps)", text)
     if not match:
         return None
-    val = float(match.group(1).replace(",", ""))
-    return val if 0 < val <= 100000 else None
+    val = Decimal(match[1].replace(",", "")) * (1000 if match[2] == "TB" else 1)
+    return float(val) if 0 < val <= 100000 else None
 
 
 def parse_year(value):
@@ -146,33 +152,39 @@ def _split_variants(value, count):
     return [None] * count
 
 
+def _capacity_mb(part):
+    matches = re.findall(r"(?<![\w.,+-])(\d+(?:\.\d+)?)\s*(GB|MB)\b", part, re.I)
+    if len(matches) != 1:
+        raise ValueError(f"Unrecognized memory capacity: {part!r}")
+    number, unit = matches[0]
+    size = Decimal(number) * (1024 if unit.upper() == "GB" else 1)
+    if size != int(size) or not 0 < size <= 1048576:
+        raise ValueError(f"Invalid memory capacity: {part!r}")
+    return int(size)
+
+
 def memory_variants(value):
     """Preserve capacity and type, e.g. 12 GB GDDR6 / 12 GB GDDR6X."""
     parts = re.split(r"\s*/\s*|\s+or\s+", clean(value), flags=re.I)
-    all_types = set(re.findall(r"GDDR\dX?|HBM\d?|DDR\d", value, re.I))
+    all_types = set(re.findall(MEMORY + r"\b", value.upper()))
     variants = []
     for part in parts:
-        capacity = re.search(r"(?<![\d.])(\d+)\s*GB\b", part, re.I)
-        kind = re.search(r"GDDR\dX?|HBM\d?|DDR\d", part, re.I)
-        if not capacity:
-            raise ValueError(f"Unrecognized memory capacity: {value!r}")
-        memory_type = kind.group().upper() if kind else (
-            next(iter(all_types)).upper() if len(all_types) == 1 else None
-        )
-        if not memory_type:
+        size = _capacity_mb(part)
+        kinds = set(re.findall(MEMORY + r"\b", part.upper())) or all_types
+        if len(kinds) != 1:
             raise ValueError(f"Ambiguous memory type: {value!r}")
-        size = int(capacity.group(1))
-        if not 0 < size <= 1024:
-            raise ValueError(f"Invalid memory capacity: {value!r}")
-        variants.append((size, memory_type))
+        variants.append((size, next(iter(kinds))))
     return variants
 
 
-def records(vendor, model, memory, bus, source_url, identity=None, specs=None):
+def records(vendor, model, memory, bus, source_url, identity=None, specs=None, *,
+            require_bus=True, extra_fields=None):
     variants = memory_variants(memory)
-    widths = re.findall(r"(?<!\d)(\d+)\s*[-\u2013\u2014]?\s*bits?\b", bus, re.I)
+    widths = re.findall(rf"(?<![\d.,])({_WHOLE_NUMBER})\s*[-\u2013\u2014]?\s*bits?\b", bus or "", re.I)
     if len(widths) not in (1, len(variants)):
-        raise ValueError(f"Missing or ambiguous memory interface: {bus!r}")
+        if require_bus:
+            raise ValueError(f"Missing or ambiguous memory interface: {bus!r}")
+        widths = [None] * len(variants)
     if len(widths) == 1:
         widths *= len(variants)
     model = clean(model)
@@ -182,22 +194,24 @@ def records(vendor, model, memory, bus, source_url, identity=None, specs=None):
     if len(per_variant) != len(variants):
         per_variant = [{}] * len(variants)
     output = []
-    for (size, kind), width, extra in zip(variants, widths, per_variant):
-        width = int(width)
-        if not 0 < width <= 8192:
+    for (size_mb, kind), width, extra in zip(variants, widths, per_variant):
+        size, unit = capacity_unit(size_mb)
+        width = int(width.replace(",", "")) if width is not None else None
+        if width is not None and not 0 < width <= 8192:
             raise ValueError(f"Invalid memory interface: {width}")
         # Capacity/type form part of the key: variants must not overwrite each other.
-        product_id = f"{vendor}-{slug(identity or model)}-{size}gb-{kind.lower()}"
+        product_id = f"{vendor}-{slug(identity or model)}-{size}{unit.lower()}-{kind.lower()}"
         compute_units = extra.get("compute_units")
         output.append({
             "product_id": product_id,
-            "model": f"{model} [{size} GB {kind}]",
+            "model": f"{model} [{size} {unit} {kind}]",
             "architecture": extra.get("architecture"),
             "compute_units": compute_units,
             "compute_unit_type": COMPUTE_UNIT_TYPES[vendor] if compute_units is not None else None,
             "base_clock_mhz": extra.get("base_clock_mhz"),
             "boost_clock_mhz": extra.get("boost_clock_mhz"),
-            "vram_gb": size,
+            "vram_mb": size_mb,
+            "vram_gb": size if unit == "GB" else None,
             "vram_type": kind,
             "bus_bits": width,
             "bandwidth_gbps": extra.get("bandwidth_gbps"),
@@ -206,6 +220,7 @@ def records(vendor, model, memory, bus, source_url, identity=None, specs=None):
             "pcie_interface": extra.get("pcie_interface"),
             "release_year": extra.get("release_year"),
             "source_url": source_url,
+            **(extra_fields or {}),
         })
     return output
 
@@ -309,6 +324,86 @@ def parse_nvidia(tables):
                 skipped.append(f"{header[index]}: {exc}")
     if not output:
         raise ValueError("No complete NVIDIA specification rows found")
+    return output, skipped
+
+
+def _model_name(model):
+    return clean(model).casefold().removeprefix("nvidia ").split(" [", 1)[0]
+
+
+def _datacenter_records(model, series, fields, source_url, memory_types):
+    memory = fields["GPU Memory"]
+    kind = fields.get("Memory Type")
+    if kind:
+        if not re.fullmatch(MEMORY, kind, re.I):
+            raise ValueError(f"Ambiguous memory type: {kind!r}")
+        explicit = re.findall(MEMORY + r"\b", memory.upper())
+        if any(value != kind.upper() for value in explicit):
+            raise ValueError(f"Conflicting memory type: {memory!r}, {kind!r}")
+        if not explicit:
+            memory += " " + kind
+    if memory_types and not re.search(MEMORY + r"\b", memory, re.I):
+        name = _model_name(model)
+        size = _capacity_mb(memory)
+        if (name, size) in memory_types:
+            memory += " " + memory_types[name, size]
+        elif any(n == name for n, _ in memory_types):
+            raise ValueError(f"Catalog capacity mismatch: {memory}")
+    pcie = re.search(r"\bPCIe\s*Gen\s*(\d+)\b", fields.get("Interconnect", ""), re.I)
+    tdp = re.sub(r"\s*\(configurable\)$", "", fields.get("Max Thermal Design Power (TDP)", ""), flags=re.I)
+    specs = {
+        "bandwidth_gbps": parse_bandwidth_gbps(fields.get("GPU Memory Bandwidth")),
+        "tdp_w": parse_watts(tdp),
+        "pcie_interface": f"PCIe Gen {pcie[1]}" if pcie else None,
+        "compute_units": parse_int_spec(fields.get("CUDA Cores"), max_val=200000),
+    }
+    return records("nvidia", model, memory, fields.get("Memory Interface") or fields.get("Memory Bus", ""),
+                   source_url, specs=specs, require_bus=False,
+                   extra_fields={"form_factor": "Data Center", "series": series})
+
+
+def parse_nvidia_datacenter(tables, source_url, memory_types=None):
+    output, skipped = [], []
+    model_prefix = re.compile(r"^(?:NVIDIA\s+)?([A-Z]{1,2})\d{2,3}\b")
+    found_header = False
+    for table in tables:
+        rows = [[clean(cell["text"]) for cell in row] for row in table]
+        header_index = next((i for i, row in enumerate(rows)
+                             if len(row) > 1 and all(model_prefix.match(m) for m in row[1:])), None)
+        if header_index is None:
+            continue
+        found_header = True
+        header = rows[header_index]
+        by_label = {}
+        for row in rows[header_index + 1:]:
+            if not row or row[0] not in {
+                "GPU Memory", "Memory Type", "GPU Memory Bandwidth", "Max Thermal Design Power (TDP)",
+                "Interconnect", "CUDA Cores", "Memory Interface", "Memory Bus",
+            }:
+                continue
+            if len(row) != len(header) or row[0] in by_label:
+                raise ValueError(f"Ambiguous NVIDIA data center table alignment: {row[0]}")
+            by_label[row[0]] = row
+        if "GPU Memory" not in by_label:
+            raise ValueError("NVIDIA data center table missing GPU Memory")
+        for i, title in enumerate(header[1:], 1):
+            # The H200 page marks model headers with a superscript footnote.
+            model = re.sub(r"[¹²³⁰⁴-⁹]+$", "", title).strip()
+            fields = {label: row[i] for label, row in by_label.items()}
+            series = model_prefix.match(model)[1] + " Series"
+            try:
+                parsed = _datacenter_records(model, series, fields, source_url, memory_types)
+                for row in parsed:
+                    expected = (memory_types or {}).get((_model_name(model), row["vram_mb"]))
+                    if expected and expected != row["vram_type"]:
+                        skipped.append(f"{model}: catalog conflict: {expected} vs page {row['vram_type']}")
+                output.extend(parsed)
+            except ValueError as exc:
+                skipped.append(f"{model}: {exc}")
+    if not found_header:
+        raise ValueError("NVIDIA data center table header not found")
+    if not output:
+        raise ValueError("No complete NVIDIA data center rows found: " + "; ".join(skipped))
     return output, skipped
 
 
@@ -521,9 +616,108 @@ def wait_for_tables(page, label):
     return page.evaluate(TABLES_JS)
 
 
+def load_nvidia_catalog(path=None):
+    path = CATALOG_PATH if path is None else path
+    try:
+        entries = Path(path).read_text(encoding="utf-8")
+        entries = json.loads(entries)
+        if not isinstance(entries, list):
+            raise ValueError("expected an array")
+    except (OSError, ValueError) as exc:
+        return [], [f"catalog: {exc}"]
+    rows, skipped, seen = [], [], set()
+    for index, entry in enumerate(entries, 1):
+        label = f"row {index}"
+        try:
+            if not isinstance(entry, dict):
+                raise ValueError("expected an object")
+            label = entry.get("model") or label
+            for field in ("model", "series", "form_factor", "memory", "source_url"):
+                if not isinstance(entry.get(field), str) or not entry[field].strip():
+                    raise ValueError(f"missing or invalid {field}")
+            form = entry["form_factor"]
+            if form not in ("Desktop", "Workstation", "Data Center"):
+                raise ValueError(f"invalid form_factor: {form}")
+            url = urlparse(entry["source_url"])
+            if url.scheme != "https" or not url.hostname:
+                raise ValueError("expected HTTPS source_url")
+            if entry.get("bus") is not None and not isinstance(entry["bus"], str):
+                raise ValueError("invalid bus")
+            for field in ("architecture", "pcie_interface"):
+                if entry.get(field) is not None and not isinstance(entry[field], str):
+                    raise ValueError(f"invalid {field}")
+            for field in ("compute_units", "base_clock_mhz", "boost_clock_mhz", "tdp_w",
+                          "recommended_psu_w", "release_year", "bandwidth_gbps"):
+                value = entry.get(field)
+                types = (int, float) if field == "bandwidth_gbps" else (int,)
+                if value is not None and (type(value) not in types or not 0 < value < 2**63):
+                    raise ValueError(f"invalid {field}")
+            parsed = records("nvidia", entry["model"], entry["memory"], entry.get("bus"),
+                             entry["source_url"], specs=entry, require_bus=form != "Data Center",
+                             extra_fields={"series": entry["series"], "form_factor": form})
+            if len(parsed) != 1:
+                raise ValueError("expected one memory variant")
+            row, = parsed
+            row["product_id"] = _normalize("GPU", row)["product_id"]
+        except ValueError as exc:
+            skipped.append(f"catalog: {label}: {exc}")
+            continue
+        if row["product_id"] in seen:
+            raise ValueError(f"Duplicate catalog product ID: {row['product_id']}")
+        seen.add(row["product_id"])
+        rows.append(row)
+    return rows, skipped
+
+
+def merge_nvidia(live_rows, catalog_rows):
+    catalog = {r["product_id"]: r for r in catalog_rows}
+    live = {}
+    for row in live_rows:
+        key = row["product_id"]
+        # Keep legacy online-only keys. Catalog overlaps share their persisted database key.
+        if catalog and key.startswith("nvidia-nvidia-"):
+            canonical = _normalize("GPU", row)["product_id"]
+            if canonical in catalog:
+                key = canonical
+                row = dict(row, product_id=key)
+        if key in live and live[key] != row:
+            raise ValueError(f"Conflicting product ID: {key}")
+        live[key] = row
+    live_dc = {(_model_name(r["model"]), r["vram_mb"]) for r in live.values()
+               if r.get("form_factor") == "Data Center"}
+    # An explicit page type supersedes the catalog type for that compute variant.
+    merged = {r["product_id"]: r for r in catalog_rows if r["product_id"] in live
+              or (_model_name(r["model"]), r["vram_mb"]) not in live_dc}
+    for key, row in live.items():
+        base = catalog.get(key, {})
+        result = {**base, **{k: v for k, v in row.items() if v is not None or k not in base}}
+        for field in ("series", "form_factor"):
+            if field in base:
+                result[field] = base[field]
+        merged[key] = result
+    return list(merged.values())
+
+
 def collect_nvidia(page):
-    navigate(page, NVIDIA_URL, "nvidia.com")
-    return parse_nvidia(wait_for_tables(page, "Standard Memory Config"))
+    catalog, skipped = load_nvidia_catalog()
+    memory_types = {(_model_name(r["model"]), r["vram_mb"]): r["vram_type"] for r in catalog
+                    if r["form_factor"] == "Data Center"}
+    output = []
+    for url in (NVIDIA_URL, *NVIDIA_DATACENTER_URLS):
+        try:
+            navigate(page, url, "nvidia.com")
+            if url == NVIDIA_URL:
+                rows, warnings = parse_nvidia(wait_for_tables(page, "Standard Memory Config"))
+            else:
+                rows, warnings = parse_nvidia_datacenter(wait_for_tables(page, "GPU Memory"), url, memory_types)
+            output.extend(rows)
+            skipped.extend(f"{url}: {warning}" for warning in warnings)
+        except Exception as exc:
+            skipped.append(f"{url}: {type(exc).__name__}: {exc}")
+    output = merge_nvidia(output, catalog)
+    if not output:
+        raise RuntimeError("All NVIDIA sources failed: " + "; ".join(skipped))
+    return output, skipped
 
 
 def collect_amd(page):

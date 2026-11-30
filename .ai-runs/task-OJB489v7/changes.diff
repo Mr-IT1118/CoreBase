@@ -1,0 +1,669 @@
+diff --git a/CPU&GPU.cpp b/CPU&GPU.cpp
+index 2c6b948..5e9b452 100644
+--- a/CPU&GPU.cpp
++++ b/CPU&GPU.cpp
+@@ -295,9 +295,11 @@ static float g_filterOpenT = 0.0f;
+ static float g_filterOpenVel = 0.0f;
+ static int g_filterHover = -1;
+ static int g_formFilter = -1;
+-static const wchar_t* forms[] = { L"Desktop", L"Mobile", L"Workstation" };
+-static const wchar_t* formLabels[] = { L"桌面端 Desktop", L"移动端 Mobile", L"工作站 Workstation" };
+-static const wchar_t* formNames[] = { L"桌面端", L"移动端", L"工作站" };
++static const wchar_t* forms[] = { L"Desktop", L"Mobile", L"Workstation", L"Data Center" };
++static const wchar_t* formLabels[] = { L"桌面端 Desktop", L"移动端 Mobile", L"工作站 Workstation", L"数据中心 Data Center" };
++static const wchar_t* formNames[] = { L"桌面端", L"移动端", L"工作站", L"数据中心" };
++static constexpr int kFormCount = static_cast<int>(std::size(forms));
++static_assert(std::size(formLabels) == kFormCount && std::size(formNames) == kFormCount);
+ 
+ // 顶栏按钮
+ static D2D1_RECT_F g_backRect{ 404.0f, 100.0f, 438.0f, 134.0f };
+@@ -425,7 +427,7 @@ static D2D1_RECT_F SearchClearRect()
+ 
+ static D2D1_RECT_F FilterPopupRect()
+ {
+-    return D2D1::RectF(1320.0f, 152.0f, 1468.0f, 152.0f + 4.0f * 32.0f + 14.0f);
++    return D2D1::RectF(1320.0f, 152.0f, 1468.0f, 152.0f + (kFormCount + 1) * 32.0f + 14.0f);
+ }
+ 
+ static D2D1_RECT_F FilterPopupRowRect(int row)
+@@ -1166,7 +1168,7 @@ static void RebuildLibrary()
+     if (g_cpu) add(g_catalog.cpus, corebase::cpuFields);
+     else add(g_catalog.gpus, corebase::gpuFields);
+ 
+-    for (int i = 0; i < 3; ++i)
++    for (int i = 0; i < kFormCount; ++i)
+     {
+         auto group = grouped.find(forms[i]);
+         if (group == grouped.end()) continue;
+@@ -1332,7 +1334,7 @@ static void UpdateHoverTargets()
+     {
+         if (InRect(FilterPopupRect(), g_mouse))
+         {
+-            for (int i = 0; i < 4; ++i)
++            for (int i = 0; i <= kFormCount; ++i)
+             {
+                 if (InRect(FilterPopupRowRect(i), g_mouse))
+                 {
+@@ -2589,7 +2591,7 @@ static void DrawFilterPopup()
+     FillRRect(popup, 12.0f, Col(17, 23, 38, 252));
+     StrokeRRect(popup, 12.0f, Col(62, 73, 101, 220), 1.0f);
+ 
+-    for (int i = 0; i < 4; ++i)
++    for (int i = 0; i <= kFormCount; ++i)
+     {
+         D2D1_RECT_F row = FilterPopupRowRect(i);
+         bool selected = (i == 0 && g_formFilter < 0) ||
+@@ -2894,7 +2896,7 @@ static void HandleLibraryClick(const D2D1_POINT_2F& p)
+     {
+         if (InRect(FilterPopupRect(), p))
+         {
+-            for (int i = 0; i < 4; ++i)
++            for (int i = 0; i <= kFormCount; ++i)
+             {
+                 if (InRect(FilterPopupRowRect(i), p))
+                 {
+diff --git a/Collector.py b/Collector.py
+index c13653e..042bdac 100644
+--- a/Collector.py
++++ b/Collector.py
+@@ -1,7 +1,6 @@
+ """CoreBase official GPU collector. Requires: pip install playwright.
+ 
+-Returns validated desktop GPU specifications consumed by the CoreBase database layer.
+-Only complete desktop GPU records are returned. No guessed specifications.
++Returns validated desktop and data center GPU specifications for the CoreBase database.
+ """
+ 
+ import json
+@@ -15,8 +14,14 @@ from html import unescape
+ from pathlib import Path
+ from urllib.parse import urlparse
+ 
++from database import MEMORY
++
+ LOG = logging.getLogger(__name__)
+ NVIDIA_URL = "https://www.nvidia.com/en-us/geforce/graphics-cards/compare/"
++NVIDIA_DATACENTER_URLS = (
++    "https://www.nvidia.com/en-us/data-center/h100/",
++    "https://www.nvidia.com/en-us/data-center/h200/",
++)
+ AMD_URL = "https://www.amd.com/en/products/specifications/graphics.html"
+ INTEL_URL = "https://www.intel.com/content/www/us/en/ark/products/series/227960/intel-arc-dedicated-graphics-family.html"
+ AMD_DATA_SELECTOR = '.cmp-product-specs-table[data-json]'
+@@ -109,11 +114,11 @@ def parse_bandwidth_gbps(value):
+     text = _clean_optional(value)
+     if not text:
+         return None
+-    match = re.fullmatch(rf"(?i:up to )?({_WHOLE_NUMBER}(?:\.\d+)?)\s*GB(?:/s(?:ec)?|ps)", text)
++    match = re.fullmatch(rf"(?i:up to )?({_WHOLE_NUMBER}(?:\.\d+)?)\s*(GB|TB)(?:/s(?:ec)?|ps)", text)
+     if not match:
+         return None
+-    val = float(match.group(1).replace(",", ""))
+-    return val if 0 < val <= 100000 else None
++    val = Decimal(match[1].replace(",", "")) * (1000 if match[2] == "TB" else 1)
++    return float(val) if 0 < val <= 100000 else None
+ 
+ 
+ def parse_year(value):
+@@ -149,11 +154,11 @@ def _split_variants(value, count):
+ def memory_variants(value):
+     """Preserve capacity and type, e.g. 12 GB GDDR6 / 12 GB GDDR6X."""
+     parts = re.split(r"\s*/\s*|\s+or\s+", clean(value), flags=re.I)
+-    all_types = set(re.findall(r"GDDR\dX?|HBM\d?|DDR\d", value, re.I))
++    all_types = set(re.findall(MEMORY + r"\b", value.upper()))
+     variants = []
+     for part in parts:
+         capacity = re.search(r"(?<![\d.])(\d+)\s*GB\b", part, re.I)
+-        kind = re.search(r"GDDR\dX?|HBM\d?|DDR\d", part, re.I)
++        kind = re.search(MEMORY + r"\b", part, re.I)
+         if not capacity:
+             raise ValueError(f"Unrecognized memory capacity: {value!r}")
+         memory_type = kind.group().upper() if kind else (
+@@ -168,11 +173,14 @@ def memory_variants(value):
+     return variants
+ 
+ 
+-def records(vendor, model, memory, bus, source_url, identity=None, specs=None):
++def records(vendor, model, memory, bus, source_url, identity=None, specs=None, *,
++            require_bus=True, extra_fields=None):
+     variants = memory_variants(memory)
+-    widths = re.findall(r"(?<!\d)(\d+)\s*[-\u2013\u2014]?\s*bits?\b", bus, re.I)
++    widths = re.findall(rf"(?<![\d.,])({_WHOLE_NUMBER})\s*[-\u2013\u2014]?\s*bits?\b", bus or "", re.I)
+     if len(widths) not in (1, len(variants)):
+-        raise ValueError(f"Missing or ambiguous memory interface: {bus!r}")
++        if require_bus:
++            raise ValueError(f"Missing or ambiguous memory interface: {bus!r}")
++        widths = [None] * len(variants)
+     if len(widths) == 1:
+         widths *= len(variants)
+     model = clean(model)
+@@ -183,8 +191,8 @@ def records(vendor, model, memory, bus, source_url, identity=None, specs=None):
+         per_variant = [{}] * len(variants)
+     output = []
+     for (size, kind), width, extra in zip(variants, widths, per_variant):
+-        width = int(width)
+-        if not 0 < width <= 8192:
++        width = int(width.replace(",", "")) if width is not None else None
++        if width is not None and not 0 < width <= 8192:
+             raise ValueError(f"Invalid memory interface: {width}")
+         # Capacity/type form part of the key: variants must not overwrite each other.
+         product_id = f"{vendor}-{slug(identity or model)}-{size}gb-{kind.lower()}"
+@@ -206,6 +214,7 @@ def records(vendor, model, memory, bus, source_url, identity=None, specs=None):
+             "pcie_interface": extra.get("pcie_interface"),
+             "release_year": extra.get("release_year"),
+             "source_url": source_url,
++            **(extra_fields or {}),
+         })
+     return output
+ 
+@@ -312,6 +321,70 @@ def parse_nvidia(tables):
+     return output, skipped
+ 
+ 
++def _datacenter_records(model, series, fields, source_url):
++    memory = fields["GPU Memory"]
++    kind = fields.get("Memory Type")
++    if kind:
++        if not re.fullmatch(MEMORY, kind, re.I):
++            raise ValueError(f"Ambiguous memory type: {kind!r}")
++        explicit = re.findall(MEMORY + r"\b", memory.upper())
++        if any(value != kind.upper() for value in explicit):
++            raise ValueError(f"Conflicting memory type: {memory!r}, {kind!r}")
++        if not explicit:
++            memory += " " + kind
++    pcie = re.search(r"\bPCIe\s*Gen\s*(\d+)\b", fields.get("Interconnect", ""), re.I)
++    tdp = re.sub(r"\s*\(configurable\)$", "", fields.get("Max Thermal Design Power (TDP)", ""), flags=re.I)
++    specs = {
++        "bandwidth_gbps": parse_bandwidth_gbps(fields.get("GPU Memory Bandwidth")),
++        "tdp_w": parse_watts(tdp),
++        "pcie_interface": f"PCIe Gen {pcie[1]}" if pcie else None,
++        "compute_units": parse_int_spec(fields.get("CUDA Cores"), max_val=200000),
++    }
++    return records("nvidia", model, memory, fields.get("Memory Interface") or fields.get("Memory Bus", ""),
++                   source_url, specs=specs, require_bus=False,
++                   extra_fields={"form_factor": "Data Center", "series": series})
++
++
++def parse_nvidia_datacenter(tables, source_url):
++    output, skipped = [], []
++    model_prefix = re.compile(r"^(?:NVIDIA\s+)?([A-Z]{1,2})\d{2,3}\b")
++    found_header = False
++    for table in tables:
++        rows = [[clean(cell["text"]) for cell in row] for row in table]
++        header_index = next((i for i, row in enumerate(rows)
++                             if len(row) > 1 and all(model_prefix.match(m) for m in row[1:])), None)
++        if header_index is None:
++            continue
++        found_header = True
++        header = rows[header_index]
++        by_label = {}
++        for row in rows[header_index + 1:]:
++            if not row or row[0] not in {
++                "GPU Memory", "Memory Type", "GPU Memory Bandwidth", "Max Thermal Design Power (TDP)",
++                "Interconnect", "CUDA Cores", "Memory Interface", "Memory Bus",
++            }:
++                continue
++            if len(row) != len(header) or row[0] in by_label:
++                raise ValueError(f"Ambiguous NVIDIA data center table alignment: {row[0]}")
++            by_label[row[0]] = row
++        if "GPU Memory" not in by_label:
++            raise ValueError("NVIDIA data center table missing GPU Memory")
++        for i, title in enumerate(header[1:], 1):
++            # The H200 page marks model headers with a superscript footnote.
++            model = re.sub(r"[¹²³⁰⁴-⁹]+$", "", title).strip()
++            fields = {label: row[i] for label, row in by_label.items()}
++            series = model_prefix.match(model)[1] + " Series"
++            try:
++                output.extend(_datacenter_records(model, series, fields, source_url))
++            except ValueError as exc:
++                skipped.append(f"{model}: {exc}")
++    if not found_header:
++        raise ValueError("NVIDIA data center table header not found")
++    if not output:
++        raise ValueError("No complete NVIDIA data center rows found: " + "; ".join(skipped))
++    return output, skipped
++
++
+ def amd_field_values(field):
+     """Use AMD's display values and explicit units, never raw enum codes."""
+     if not isinstance(field, dict):
+@@ -522,8 +595,21 @@ def wait_for_tables(page, label):
+ 
+ 
+ def collect_nvidia(page):
+-    navigate(page, NVIDIA_URL, "nvidia.com")
+-    return parse_nvidia(wait_for_tables(page, "Standard Memory Config"))
++    output, skipped = [], []
++    for url in (NVIDIA_URL, *NVIDIA_DATACENTER_URLS):
++        try:
++            navigate(page, url, "nvidia.com")
++            if url == NVIDIA_URL:
++                rows, warnings = parse_nvidia(wait_for_tables(page, "Standard Memory Config"))
++            else:
++                rows, warnings = parse_nvidia_datacenter(wait_for_tables(page, "GPU Memory"), url)
++            output.extend(rows)
++            skipped.extend(f"{url}: {warning}" for warning in warnings)
++        except Exception as exc:
++            skipped.append(f"{url}: {type(exc).__name__}: {exc}")
++    if not output:
++        raise RuntimeError("All NVIDIA sources failed: " + "; ".join(skipped))
++    return output, skipped
+ 
+ 
+ def collect_amd(page):
+diff --git a/Database.py b/Database.py
+index 0bf6760..e6e613f 100644
+--- a/Database.py
++++ b/Database.py
+@@ -7,7 +7,7 @@ from decimal import Decimal
+ from pathlib import Path
+ 
+ DB_PATH = Path(__file__).resolve().with_name("hardware.db")
+-SCHEMA_VERSION = 1
++SCHEMA_VERSION = 2
+ BRANDS = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel"}
+ GPU_FIELDS = """product_id brand series model form_factor architecture compute_units
+     compute_unit_type base_clock_mhz boost_clock_mhz vram_gb vram_type bus_bits
+@@ -28,7 +28,7 @@ UNIT_SCALES = {
+     "base_clock_ghz": CLOCK_GHZ, "boost_clock_ghz": CLOCK_GHZ,
+     "l2_cache_mb": CACHE_MB, "l3_cache_mb": CACHE_MB,
+     "bus_bits": {"bit": 1, "bits": 1},
+-    "bandwidth_gbps": {"GB/s": 1, "GBps": 1, "Gb/s": Decimal("0.125"),
++    "bandwidth_gbps": {"GB/s": 1, "GBps": 1, "TB/s": 1000, "Gb/s": Decimal("0.125"),
+                        "Gbps": Decimal("0.125"), "MB/s": Decimal("0.001")},
+     "tdp_w": POWER_W, "recommended_psu_w": POWER_W, "max_turbo_power_w": POWER_W,
+ }
+@@ -43,6 +43,9 @@ def connect():
+     db = sqlite3.connect(DB_PATH, timeout=15)
+     try:
+         db.row_factory = sqlite3.Row
++        version = db.execute("PRAGMA user_version").fetchone()[0]
++        if version not in (0, 1, SCHEMA_VERSION):
++            raise RuntimeError(f"Unsupported database version {version}")
+         if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+             raise RuntimeError("CoreBase needs a local database that supports WAL.")
+         db.execute("PRAGMA foreign_keys=ON")
+@@ -68,7 +71,13 @@ def _slug(model):
+     return value
+ 
+ 
+-def _series(model):
++DATACENTER_MODEL = re.compile(r"^(GH|GB|H|B)\d{2,3}\b", re.I)
++
++
++def _series(model, brand):
++    match = DATACENTER_MODEL.match(model) if brand == "NVIDIA" else None
++    if match:
++        return match[1].upper() + " Series"
+     patterns = (
+         (r"GeForce (RTX|GTX) (\d{2})\d{2}", r"GeForce \1 \2 Series"),
+         (r"Radeon RX (\d)\d{3}", r"Radeon RX \g<1>000 Series"),
+@@ -83,7 +92,9 @@ def _series(model):
+     return None
+ 
+ 
+-def _gpu_form(model):
++def _gpu_form(model, brand):
++    if brand == "NVIDIA" and DATACENTER_MODEL.match(model):
++        return "Data Center"
+     if re.search(r"\b(laptop|notebook|mobile|M\d{3}X?|\d{3,4}M(?:X)?)\b", model, re.I):
+         return "Mobile"
+     if re.search(r"\b(Quadro|Radeon Pro|Arc Pro|RTX A\d{3,4}|RTX PRO)\b", model, re.I):
+@@ -135,8 +146,8 @@ def _normalize(category, record, existing=None):
+         row.update(vram_gb=size, vram_type=kind)
+         if row.get("compute_units") is not None:
+             row.setdefault("compute_unit_type", COMPUTE_TYPES[brand])
+-        row.setdefault("series", _series(model))
+-        row.setdefault("form_factor", known.get("form_factor") or _gpu_form(model))
++        row.setdefault("series", _series(model, brand))
++        row.setdefault("form_factor", known.get("form_factor") or _gpu_form(model, brand))
+         key = f"{brand.lower()}-{_slug(model)}-{size}gb-{kind.lower()}"
+     else:
+         key = f"{brand.lower()}-{_slug(model)}"
+@@ -147,6 +158,7 @@ def _normalize(category, record, existing=None):
+ def _create_main(db, table):
+     gpu = table == "gpus"
+     brands = "'AMD','Intel','NVIDIA'" if gpu else "'AMD','Intel'"
++    forms = "'Desktop','Mobile','Workstation'" + (",'Data Center'" if gpu else "")
+     specs = """
+         compute_units INTEGER CHECK(compute_units > 0),
+         compute_unit_type TEXT,
+@@ -184,7 +196,7 @@ def _create_main(db, table):
+         product_id TEXT PRIMARY KEY NOT NULL, brand TEXT NOT NULL CHECK(brand IN ({brands})),
+         series TEXT, model TEXT NOT NULL,
+         form_factor TEXT NOT NULL DEFAULT 'Desktop'
+-            CHECK(form_factor IN ('Desktop','Mobile','Workstation')),
++            CHECK(form_factor IN ({forms})),
+         architecture TEXT, {specs}, tdp_w INTEGER CHECK(tdp_w > 0),
+         release_year INTEGER, source_url TEXT,
+         created_at TEXT NOT NULL DEFAULT ({STAMP}), updated_at TEXT NOT NULL DEFAULT ({STAMP}),
+@@ -196,28 +208,32 @@ def _create_search(db):
+     db.execute("""CREATE VIRTUAL TABLE hardware_fts USING fts5(
+         product_id UNINDEXED, category, brand, model, search_tags, tokenize='unicode61')""")
+     for table, category in (("gpus", "GPU"), ("cpus", "CPU")):
+-        # coalesce preserves searchable tags even when some specifications are unknown.
+-        tags = ["new.series", "new.architecture", "new.form_factor"]
+-        if category == "GPU":
+-            tags += ["new.vram_gb || 'g'", "new.vram_gb || 'gb'", "new.vram_type",
+-                     "new.bus_bits || 'bit'", "replace(lower(new.model),' ti','ti')", "new.pcie_interface"]
+-        else:
+-            tags += ["new.socket", "new.l3_cache_mb || 'mb'", "new.memory_support",
+-                     "new.cores || 'c'", "new.threads || 't'", "new.igpu_model"]
+-        tag_expr = " || ' ' || ".join(f"coalesce({part},'')" for part in tags)
+-        insert = f"""INSERT INTO hardware_fts(product_id,category,brand,model,search_tags)
+-            VALUES(new.product_id,'{category}',new.brand,new.model,trim({tag_expr}));"""
+-        delete = f"DELETE FROM hardware_fts WHERE product_id=old.product_id AND category='{category}';"
+-        for event, statements in (("INSERT", insert), ("UPDATE", delete + insert), ("DELETE", delete)):
+-            db.execute(f"CREATE TRIGGER {table}_fts_{event} AFTER {event} ON {table} BEGIN {statements} END")
++        _create_fts_triggers(db, table, category)
++
++
++def _create_fts_triggers(db, table, category):
++    # coalesce preserves searchable tags even when some specifications are unknown.
++    tags = ["new.series", "new.architecture", "new.form_factor"]
++    if category == "GPU":
++        tags += ["new.vram_gb || 'g'", "new.vram_gb || 'gb'", "new.vram_type",
++                 "new.bus_bits || 'bit'", "replace(lower(new.model),' ti','ti')", "new.pcie_interface"]
++    else:
++        tags += ["new.socket", "new.l3_cache_mb || 'mb'", "new.memory_support",
++                 "new.cores || 'c'", "new.threads || 't'", "new.igpu_model"]
++    tag_expr = " || ' ' || ".join(f"coalesce({part},'')" for part in tags)
++    insert = f"""INSERT INTO hardware_fts(product_id,category,brand,model,search_tags)
++        VALUES(new.product_id,'{category}',new.brand,new.model,trim({tag_expr}));"""
++    delete = f"DELETE FROM hardware_fts WHERE product_id=old.product_id AND category='{category}';"
++    for event, statements in (("INSERT", insert), ("UPDATE", delete + insert), ("DELETE", delete)):
++        db.execute(f"CREATE TRIGGER {table}_fts_{event} AFTER {event} ON {table} BEGIN {statements} END")
+ 
+ 
+-def _backup_locked():
++def _backup_locked(version):
+     # init_database holds a writer reservation. A second connection can read all committed WAL pages.
+     folder = DB_PATH.parent / "backups"
+     folder.mkdir(exist_ok=True)
+     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+-    path = folder / f"{DB_PATH.stem}-v0-{stamp}.db"
++    path = folder / f"{DB_PATH.stem}-v{version}-{stamp}.db"
+     path.touch(exist_ok=False)
+     try:
+         uri = DB_PATH.resolve().as_uri() + "?mode=ro"
+@@ -230,6 +246,26 @@ def _backup_locked():
+         raise
+ 
+ 
++def _create_gpu_indexes(db):
++    db.execute("CREATE INDEX gpus_brand_form_vram ON gpus(brand,form_factor,vram_gb)")
++    db.execute("CREATE INDEX gpus_memory_bus ON gpus(vram_type,bus_bits)")
++
++
++def _upgrade_v1(db):
++    _backup_locked(1)
++    db.execute("ALTER TABLE gpus RENAME TO gpus_v1")
++    for event in ("INSERT", "UPDATE", "DELETE"):
++        db.execute(f"DROP TRIGGER gpus_fts_{event}")
++    _create_main(db, "gpus")
++    db.execute("DELETE FROM hardware_fts WHERE category='GPU'")
++    _create_fts_triggers(db, "gpus", "GPU")
++    # The INSERT trigger rebuilds the GPU search entries as we copy the original rows.
++    columns = ",".join(GPU_FIELDS + ["created_at", "updated_at"])
++    db.execute(f"INSERT INTO gpus ({columns}) SELECT {columns} FROM gpus_v1")
++    db.execute("DROP TABLE gpus_v1")
++    _create_gpu_indexes(db)
++
++
+ def init_database():
+     """Upgrade once, under a writer lock, with an independent pre-upgrade backup."""
+     with closing(connect()) as db, db:
+@@ -240,11 +276,15 @@ def init_database():
+         version = db.execute("PRAGMA user_version").fetchone()[0]
+         if version == SCHEMA_VERSION:
+             return
++        if version == 1:
++            _upgrade_v1(db)
++            db.execute("PRAGMA user_version=2")
++            return
+         if version != 0:
+             raise RuntimeError(f"Unsupported database version {version}")
+         objects = db.execute("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'").fetchall()
+         if objects:
+-            _backup_locked()
++            _backup_locked(0)
+         if {r[0] for r in objects} - {"gpus"}:
+             raise ValueError("Unrecognized v0 objects. Upgrade stopped to preserve the existing schema.")
+         if objects:
+@@ -262,8 +302,7 @@ def init_database():
+             records_skipped INTEGER NOT NULL CHECK(records_skipped >= 0),
+             error_message TEXT, started_at TEXT NOT NULL, finished_at TEXT NOT NULL
+         ) STRICT""")
+-        db.execute("CREATE INDEX gpus_brand_form_vram ON gpus(brand,form_factor,vram_gb)")
+-        db.execute("CREATE INDEX gpus_memory_bus ON gpus(vram_type,bus_bits)")
++        _create_gpu_indexes(db)
+         db.execute("CREATE INDEX cpus_brand_socket_cores ON cpus(brand,socket,cores)")
+         db.execute("CREATE INDEX cpus_l3_cache ON cpus(l3_cache_mb)")
+         _create_search(db)
+@@ -343,7 +382,7 @@ def save_cpus(cpus, **batch):
+ 
+ 
+ def get_gpus(form_factor="Desktop"):
+-    """Pass None to include mobile and workstation GPUs."""
++    """Pass None to include every GPU form factor."""
+     init_database()
+     with closing(connect()) as db:
+         sql = "SELECT * FROM gpus"
+diff --git a/README_Official.md b/README_Official.md
+index 7f9c2e8..6cff466 100644
+--- a/README_Official.md
++++ b/README_Official.md
+@@ -1,10 +1,8 @@
+-# CoreBase 官网显卡采集器：AMD 修复版
++# CoreBase 官网显卡采集器
+ 
+-## 这次如何替换
++## 运行采集器
+ 
+-1. 把当前 `G:\CoreBase\collector.py` 备份成 `collector_before_amd_fix.py`。
+-2. 用压缩包里的 `collector.py` 替换它。保留原有 `CoreBase.py`、`database.py`、`hardware.db`。
+-3. 在 PowerShell 运行下面的命令。`collector.py` 必须带 `.py`。
++在项目目录中运行本版本的采集器和数据库模块。首次打开 v1 数据库时，数据库模块会在同目录的 `backups/` 下备份原库，再升级到 v2，以支持 GPU 的 Data Center 形态。
+ 
+ 先预览 AMD 数据，不写数据库：
+ 
+@@ -41,16 +39,16 @@ py collector.py --brand intel --show-browser --save
+ 
+ ## 数据范围与限制
+ 
+-- NVIDIA：官网 GeForce 对比页。
++- NVIDIA 采集 GeForce 对比页及 H100、H200 产品规格表。规格完整的 SXM 和 NVL 分别入库，在桌面界面的“数据中心 Data Center → H 系列”中查看。可按型号、显存类型或容量搜索，例如 `h100`、`hbm3e`、`80gb`。
+ - AMD：官网 Graphics Specifications 表中的 Desktop / Component 条目。带 Notebook 的混合条目无法明确区分桌面版本，因此跳过；纯笔记本条目不在采集范围。
+ - Intel：当前 Arc 产品目录中已列出的桌面产品规格页。
+-- 官网未提供显存容量、类型或位宽，或版本对应不明确时，跳过并记录原因。不会根据型号猜参数。
++- 所有型号都需要明确的显存容量和类型。计算卡从同一张规格表的显存格或 Memory Type 行读取类型。2026-11-29 核查时，H100、H200 的产品表仅列容量，因此四个变体都会记入跳过原因。计算卡缺少位宽或频率时，对应字段留空。桌面卡仍需要明确的位宽。
+ - AMD 的字段是 Max Memory Size，只表示表中列出的最大容量，不代表收录了该显卡所有显存版本。
+ - 此采集器不承诺覆盖全部历史型号、非公版、笔记本、专业卡或 CPU。
+ 
+-`collector_report.json` 会记录各品牌的成功数量、跳过原因与采集错误。`partial` 表示一些条目缺少规格或不明确，`failed` 表示该品牌采集失败。没有任何有效结果时，`--save` 不会调用数据库初始化或写入。
++`collector_report.json` 记录各品牌的采集结果。NVIDIA 各来源独立处理，某个页面（包括 GeForce）失败时，其余页面的有效记录仍可保存。部分成功时，同步日志记为 `partial`，报告附失败网址与原因；全部失败时只记录失败日志。重新同步会按产品 ID 更新规格。
+ 
+-## 已完成的验证
++## AMD 采集器的历史验证
+ 
+ - 实际检查 AMD 官网：HTML 数据属性有 204 个条目；与当前显示的 50 行逐项核对显存容量、类型和位宽，无差异。条目数量可能随官网更新变化。
+ - 18 项离线回归测试通过，覆盖官网数据样本、缺失字段、重复数据、条目计数、导航重试、NVIDIA / Intel 原有解析及失败时不写库。
+@@ -58,10 +56,10 @@ py collector.py --brand intel --show-browser --save
+ - 检查了 Python 3.10 语法兼容性，离线测试使用 Python 3.12.2。
+ - 本次执行环境无法安装 Playwright，因此尚未端到端运行这份 Python 爬虫连接官网。官网数据结构已经实查，但你电脑上的网络、后台浏览器加载仍需用上面的命令验证；不能保证所有网络超时都已消除。
+ 
+-可选：把 `test_collector.py` 也复制到项目目录，运行离线测试：
++在项目目录运行离线回归测试：
+ 
+ ```powershell
+-py -m unittest -v test_collector.py
++py -m unittest -v test_collector.py test_database.py test_cpu_collector.py test_crawler_bridge.py
+ ```
+ 
+ ## 首次安装时才需要
+@@ -76,5 +74,7 @@ py -m playwright install chromium
+ ## 官方来源
+ 
+ - https://www.nvidia.com/en-us/geforce/graphics-cards/compare/
++- https://www.nvidia.com/en-us/data-center/h100/
++- https://www.nvidia.com/en-us/data-center/h200/
+ - https://www.amd.com/en/products/specifications/graphics.html
+ - https://www.intel.com/content/www/us/en/ark/products/series/227960/intel-arc-dedicated-graphics-family.html
+diff --git a/test_collector.py b/test_collector.py
+index eec6ede..a236c7d 100644
+--- a/test_collector.py
++++ b/test_collector.py
+@@ -7,7 +7,7 @@ import sys
+ import tempfile
+ import types
+ import unittest
+-from contextlib import redirect_stdout
++from contextlib import closing, redirect_stdout
+ from pathlib import Path
+ from unittest.mock import Mock, patch
+ 
+@@ -31,6 +31,93 @@ def table(rows):
+     return [[{"text": text, "link": None} for text in row] for row in rows]
+ 
+ 
++# Selected product table cells, observed 2026-11-29 UTC. Test samples only.
++# Neither NVIDIA product table supplied the memory type on that date.
++H100_TABLE = [
++    ["", "H100 SXM", "H100 NVL"],
++    ["GPU Memory", "80GB", "94GB"],
++    ["GPU Memory Bandwidth", "3.35TB/s", "3.9TB/s"],
++    ["Max Thermal Design Power (TDP)", "Up to 700W (configurable)", "350-400W (configurable)"],
++    ["Interconnect", "NVIDIA NVLink™: 900GB/s PCIe Gen5: 128GB/s",
++     "NVIDIA NVLink: 600GB/s PCIe Gen5: 128GB/s"],
++]
++H200_TABLE = [
++    ["", "H200 SXM¹", "H200 NVL¹"],
++    ["GPU Memory", "141GB", "141GB"],
++    ["GPU Memory Bandwidth", "4.8TB/s", "4.8TB/s"],
++    ["Max Thermal Design Power (TDP)", "Up to 700W (configurable)", "Up to 600W (configurable)"],
++]
++
++
++class DataCenterTests(unittest.TestCase):
++    def parse(self, rows, index=0):
++        return collector.parse_nvidia_datacenter([table(rows)], collector.NVIDIA_DATACENTER_URLS[index])
++
++    def test_supported_variants_and_unknown_specs(self):
++        h100 = [*H100_TABLE, ["Memory Type", "HBM3", "HBM3"]]
++        h200 = [H200_TABLE[0], ["GPU Memory", "141GB HBM3e", "141GB HBM3e"], *H200_TABLE[2:]]
++        first, warnings = self.parse(h100)
++        second, other_warnings = self.parse(h200, 1)
++        self.assertEqual(warnings + other_warnings, [])
++        rows = first + second
++        self.assertEqual([r["product_id"] for r in rows], [
++            "nvidia-nvidia-h100-sxm-80gb-hbm3", "nvidia-nvidia-h100-nvl-94gb-hbm3",
++            "nvidia-nvidia-h200-sxm-141gb-hbm3e", "nvidia-nvidia-h200-nvl-141gb-hbm3e",
++        ])
++        self.assertEqual(first[0]["model"], "NVIDIA H100 SXM [80 GB HBM3]")
++        self.assertEqual(first[0]["pcie_interface"], "PCIe Gen 5")
++        self.assertEqual([r["bandwidth_gbps"] for r in rows], [3350, 3900, 4800, 4800])
++        self.assertEqual([r["tdp_w"] for r in rows], [700, None, 700, 600])
++        for i, row in enumerate(rows):
++            self.assertEqual((row["series"], row["form_factor"], row["source_url"]),
++                             ("H Series", "Data Center", collector.NVIDIA_DATACENTER_URLS[i // 2]))
++            for field in ("bus_bits", "compute_units", "architecture", "base_clock_mhz", "release_year"):
++                self.assertIsNone(row[field])
++        with tempfile.TemporaryDirectory() as folder, patch.object(database, "DB_PATH", Path(folder) / "gpu.db"):
++            database.save_gpus(rows, brand="nvidia")
++            before = database.get_gpus("Data Center")
++            self.assertEqual(len(before), 4)
++            self.assertEqual({row["series"] for row in before}, {"H Series"})
++            self.assertEqual(before[1]["product_id"], "nvidia-h100-sxm-80gb-hbm3")
++            self.assertEqual(database.get_gpus(), [])
++            for term, count in (("h100", 2), ("hbm3e", 2), ("80gb", 1)):
++                self.assertEqual(len(database.search_hardware(term)), count)
++            # Make the old update time deterministic even on a coarse system clock.
++            with closing(database.connect()) as db, db:
++                db.execute("UPDATE gpus SET updated_at='2000-01-01T00:00:00.000Z'")
++            database.save_gpus(rows, brand="nvidia")
++            after = database.get_gpus("Data Center")
++            self.assertEqual([r["created_at"] for r in before], [r["created_at"] for r in after])
++            self.assertTrue(all(r["updated_at"] >= r["created_at"] for r in after))
++
++    def test_incomplete_and_misaligned_tables(self):
++        for rows in (H100_TABLE, H200_TABLE):
++            with self.assertRaisesRegex(ValueError, "Ambiguous memory type"):
++                self.parse(rows)
++        rows, warnings = self.parse([*H100_TABLE, ["Memory Type", "", "HBM3"]])
++        self.assertEqual(len(rows), 1)
++        self.assertIn("H100 SXM: Ambiguous memory type", warnings[0])
++        for rows, reason in (([["", "GeForce RTX 3080"]], "header not found"),
++                             ([H100_TABLE[0]], "missing GPU Memory"),
++                             ([H100_TABLE[0], ["GPU Memory", "94GB HBM3"]], "alignment")):
++            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
++                self.parse(rows)
++        rows, _ = self.parse([["", "NVIDIA H100 NVL"], ["GPU Memory", "94 GB HBM3"],
++                              ["Memory Bus", "6,016 bits"], ["CUDA Cores", "1,024"]])
++        self.assertEqual((rows[0]["bus_bits"], rows[0]["compute_units"]), (6016, 1024))
++        self.assertIsNone(rows[0]["bandwidth_gbps"])
++        self.assertIsNone(rows[0]["tdp_w"])
++        with self.assertRaisesRegex(ValueError, "memory interface"):
++            collector.records("nvidia", "GeForce", "8 GB GDDR6", "", collector.NVIDIA_URL)
++
++    def test_units(self):
++        for text, value in (("3.35 TB/s", 3350), ("3,350 GB/s", 3350), ("4.8TB/sec", 4800),
++                            ("101TB/s", None), ("320 Gb/s", None)):
++            self.assertEqual(collector.parse_bandwidth_gbps(text), value)
++        for kind in ("HBM2", "HBM2e", "HBM3", "HBM3e"):
++            self.assertEqual(collector.memory_variants("141GB " + kind), [(141, kind.upper())])
++
++
+ class AmdTests(unittest.TestCase):
+     def test_official_samples_and_missing_specs(self):
+         rows, skipped = collector.parse_amd_payload(AMD_SAMPLE, 6)
+diff --git a/test_crawler_bridge.py b/test_crawler_bridge.py
+index fc1ef13..1447763 100644
+--- a/test_crawler_bridge.py
++++ b/test_crawler_bridge.py
+@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
+ 
+ import crawler_bridge as bridge
+ import database
++from test_collector import H100_TABLE, H200_TABLE, table
+ 
+ 
+ class BridgeTests(unittest.TestCase):
+@@ -55,6 +56,38 @@ class BridgeTests(unittest.TestCase):
+         self.assertEqual(status["records"], 0)
+         collect.assert_called_once_with(["intel"], headless=False, refresh_intel=True, limit_intel=3, report={})
+ 
++    def test_nvidia_source_failures_are_isolated_and_audited(self):
++        geforce = [table([["", "GeForce RTX 3070"], ["Standard Memory Config", "8GB GDDR6"],
++                          ["Memory Interface Width", "256-bit"]])]
++        h100 = [table([*H100_TABLE, ["Memory Type", "HBM3", "HBM3"]])]
++        h200 = [table([*H200_TABLE, ["Memory Type", "HBM3e", "HBM3e"]])]
++        failure = RuntimeError("HTTP 404")
++        for pages, count, state, skipped in (
++            ([geforce, h100, h200], 5, "success", 0),
++            ([geforce, failure, failure], 1, "partial", 2),
++            ([failure, h100, h200], 4, "partial", 1),
++            ([failure, failure, failure], 0, "failed", 0),
++        ):
++            api = MagicMock()
++            with self.subTest(state=state, count=count), patch.dict(sys.modules, {"playwright.sync_api": api}), \
++                 patch.object(bridge.collector, "__file__", str(self.root / "collector.py")), \
++                 patch.object(bridge.collector, "navigate"), \
++                 patch.object(bridge.collector, "wait_for_tables", side_effect=pages):
++                code, status = self.invoke("--category", "gpu", "--brand", "nvidia")
++                self.assertEqual((code, status["records"]), (int(state == "failed"), count))
++                report = json.loads((self.root / "collector_report.json").read_text(encoding="utf8"))["brands"]["nvidia"]
++                if state == "partial":
++                    self.assertIn(f"NVIDIA GPU 跳过 {skipped} 条", status["message"])
++                    urls = (bridge.collector.NVIDIA_URL, *bridge.collector.NVIDIA_DATACENTER_URLS)
++                    self.assertEqual(report["skipped"], [f"{url}: RuntimeError: HTTP 404"
++                                     for url, page in zip(urls, pages) if page is failure])
++                if state == "failed":
++                    self.assertIn("All NVIDIA sources failed", report["error"])
++                with closing(sqlite3.connect(database.DB_PATH)) as db:
++                    self.assertEqual(db.execute("SELECT status,records_upserted,records_skipped FROM sync_logs "
++                                                "ORDER BY id DESC LIMIT 1").fetchone(), (state, count, skipped))
++                    self.assertEqual(db.execute("SELECT count(*) FROM gpus").fetchone()[0], 5)
++
+     def test_amd_background_sync_parses_and_commits_both_snapshots(self):
+         def product(**fields):
+             return {"elements": {k: {"formatValue": v} for k, v in fields.items()}}

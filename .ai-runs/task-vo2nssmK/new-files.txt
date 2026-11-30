@@ -1,0 +1,15 @@
+.vs/CoreBase/FileContentIndex/30436821-fed8-4a03-9b2e-f56a7b654ffc.vsidx
+.vs/CoreBase/FileContentIndex/d4f9e54d-9eba-4036-ba9e-d93eac80931c.vsidx
+.vs/CoreBase/v18/.wsuo
+.vs/CoreBase/v18/Browse.VC.db
+.vs/CoreBase/v18/DocumentLayout.backup.json
+.vs/CoreBase/v18/DocumentLayout.json
+.vs/CoreBase/v18/ipch/AutoPCH/528b72e7079040af/CPU&GPU.ipch
+CoreBase.aps
+ai-flow.sh/flow
+nvidia_catalog.json
+scratch_intel.py
+scratch_query.py
+scratch_query2.py
+test_database.py
+test_nvidia_catalog.py

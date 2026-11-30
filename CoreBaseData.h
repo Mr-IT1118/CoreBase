@@ -25,7 +25,7 @@ struct HardwareItem {
 };
 struct GpuItem : HardwareItem {
     std::wstring compute_units, compute_unit_type, base_clock_mhz, boost_clock_mhz;
-    std::wstring vram_gb, vram_type, bus_bits, bandwidth_gbps, recommended_psu_w, pcie_interface;
+    std::wstring vram_gb, vram_mb, vram_type, bus_bits, bandwidth_gbps, recommended_psu_w, pcie_interface;
 };
 struct CpuItem : HardwareItem {
     std::wstring cores, p_cores, e_cores, threads, base_clock_ghz, boost_clock_ghz;
@@ -59,7 +59,8 @@ inline constexpr Field<HardwareItem> commonFields[] = {
     {"source_url", L"来源网址", L"", &HardwareItem::source_url},
 };
 inline constexpr Field<GpuItem> gpuFields[] = {
-    {"vram_gb", L"显存容量", L"GB", &GpuItem::vram_gb}, {"vram_type", L"显存类型", L"", &GpuItem::vram_type},
+    {"vram_gb", L"显存容量", L"GB", &GpuItem::vram_gb}, {"vram_mb", L"显存容量", L"MB", &GpuItem::vram_mb},
+    {"vram_type", L"显存类型", L"", &GpuItem::vram_type},
     {"bus_bits", L"显存位宽", L"bit", &GpuItem::bus_bits}, {"bandwidth_gbps", L"显存带宽", L"GB/s", &GpuItem::bandwidth_gbps},
     {"base_clock_mhz", L"基础频率", L"MHz", &GpuItem::base_clock_mhz}, {"boost_clock_mhz", L"加速频率", L"MHz", &GpuItem::boost_clock_mhz},
     {"compute_units", L"计算单元", L"", &GpuItem::compute_units}, {"compute_unit_type", L"计算单元类型", L"", &GpuItem::compute_unit_type},
@@ -120,10 +121,14 @@ template<class Row> void Query(sqlite3* db, const std::string& sql, Row row) {
     throw std::runtime_error(sqlite3_errmsg(db));
 }
 template<class T, size_t N>
-void ReadItems(sqlite3* db, const char* table, const Field<T> (&fields)[N], std::vector<T>& target) {
+void ReadItems(sqlite3* db, const char* table, const Field<T> (&fields)[N], std::vector<T>& target,
+               bool legacyCapacity = false) {
     std::string sql = "SELECT ";
     for (const auto& f : commonFields) sql += std::string(f.column) + ",";
-    for (const auto& f : fields) sql += std::string(f.column) + ",";
+    for (const auto& f : fields) {
+        std::string col(f.column);
+        sql += (legacyCapacity && col == "vram_mb" ? "vram_gb * 1024" : col) + ",";
+    }
     sql.pop_back();
     Query(db, sql + " FROM " + table + " ORDER BY model COLLATE NOCASE,product_id", [&](auto* stmt) {
         T item;
@@ -142,7 +147,9 @@ inline HardwareCatalog Read(const fs::path& path, bool immutable = false) {
     result.immutable = immutable;
     auto ignore = [](sqlite3_stmt*) {};
     Query(raw, "BEGIN", ignore);
-    ReadItems(raw, "gpus", gpuFields, result.gpus);
+    int version = 0;
+    Query(raw, "PRAGMA user_version", [&](auto* stmt) { version = sqlite3_column_int(stmt, 0); });
+    ReadItems(raw, "gpus", gpuFields, result.gpus, version < 3);
     ReadItems(raw, "cpus", cpuFields, result.cpus);
     Query(raw, "SELECT category,brand,status,records_upserted,records_skipped,error_message,started_at,finished_at "
         "FROM sync_logs WHERE id IN (SELECT max(id) FROM sync_logs GROUP BY brand,category)", [&](auto* stmt) {

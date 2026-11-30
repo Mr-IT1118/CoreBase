@@ -295,9 +295,11 @@ static float g_filterOpenT = 0.0f;
 static float g_filterOpenVel = 0.0f;
 static int g_filterHover = -1;
 static int g_formFilter = -1;
-static const wchar_t* forms[] = { L"Desktop", L"Mobile", L"Workstation" };
-static const wchar_t* formLabels[] = { L"桌面端 Desktop", L"移动端 Mobile", L"工作站 Workstation" };
-static const wchar_t* formNames[] = { L"桌面端", L"移动端", L"工作站" };
+static const wchar_t* forms[] = { L"Desktop", L"Mobile", L"Workstation", L"Data Center" };
+static const wchar_t* formLabels[] = { L"桌面端 Desktop", L"移动端 Mobile", L"工作站 Workstation", L"数据中心 Data Center" };
+static const wchar_t* formNames[] = { L"桌面端", L"移动端", L"工作站", L"数据中心" };
+static constexpr int kFormCount = static_cast<int>(std::size(forms));
+static_assert(std::size(formLabels) == kFormCount && std::size(formNames) == kFormCount);
 
 // 顶栏按钮
 static D2D1_RECT_F g_backRect{ 404.0f, 100.0f, 438.0f, 134.0f };
@@ -425,7 +427,7 @@ static D2D1_RECT_F SearchClearRect()
 
 static D2D1_RECT_F FilterPopupRect()
 {
-    return D2D1::RectF(1320.0f, 152.0f, 1468.0f, 152.0f + 4.0f * 32.0f + 14.0f);
+    return D2D1::RectF(1320.0f, 152.0f, 1468.0f, 152.0f + (kFormCount + 1) * 32.0f + 14.0f);
 }
 
 static D2D1_RECT_F FilterPopupRowRect(int row)
@@ -924,6 +926,11 @@ static std::wstring Value(const std::wstring& raw, const std::wstring& unit = {}
     return unit.empty() ? raw : raw + L" " + unit;
 }
 
+static std::wstring VramText(const corebase::GpuItem& g)
+{
+    return g.vram_gb.empty() ? Value(g.vram_mb, L"MB") : Value(g.vram_gb, L"GB");
+}
+
 using Specs = decltype(CatalogCard::specs);
 static Specs Summary(const corebase::GpuItem& g)
 {
@@ -932,7 +939,7 @@ static Specs Summary(const corebase::GpuItem& g)
         third = {L"加速频率", Value(g.boost_clock_mhz, L"MHz")};
     else if (g.tdp_w.empty() && !g.base_clock_mhz.empty())
         third = {L"基础频率", Value(g.base_clock_mhz, L"MHz")};
-    return {{ {L"显存", Value(g.vram_gb, L"GB") + L" " + Value(g.vram_type)},
+    return {{ {L"显存", VramText(g) + L" " + Value(g.vram_type)},
         {L"位宽", Value(g.bus_bits, L"bit")}, third }};
 }
 static Specs Summary(const corebase::CpuItem& c)
@@ -1151,6 +1158,7 @@ static void RebuildLibrary()
     g_cards.clear();
     g_sideGroups.clear();
     std::map<std::wstring, std::map<std::wstring,int>> grouped;
+    std::map<std::wstring, std::map<std::wstring,std::wstring>> latestYear;
     auto add = [&](const auto& items, const auto& fields) {
         for (const auto& item : items)
         {
@@ -1160,13 +1168,18 @@ static void RebuildLibrary()
             for (const auto& f : corebase::commonFields) append(f);
             for (const auto& f : fields) append(f);
             g_cards.push_back({&item, Lower(std::move(search)), Summary(item)});
-            ++grouped[item.form_factor][SeriesLabel(item)];
+            auto series = SeriesLabel(item);
+            ++grouped[item.form_factor][series];
+            if (!g_cpu && item.brand == L"NVIDIA") {
+                auto& year = latestYear[item.form_factor][series];
+                year = std::max(year, item.release_year);
+            }
         }
     };
     if (g_cpu) add(g_catalog.cpus, corebase::cpuFields);
     else add(g_catalog.gpus, corebase::gpuFields);
 
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < kFormCount; ++i)
     {
         auto group = grouped.find(forms[i]);
         if (group == grouped.end()) continue;
@@ -1182,6 +1195,14 @@ static void RebuildLibrary()
                     int ob = SidebarSeriesOrder(b.first);
                     return oa != ob ? oa < ob : a.first < b.first;
                 });
+        }
+        else if (g_brands[g_brand].name == L"NVIDIA")
+        {
+            const auto& years = latestYear.at(side.form);
+            // The map already orders tied and undated series by name.
+            std::stable_sort(side.items.begin(), side.items.end(), [&](const auto& a, const auto& b) {
+                return years.at(a.first) > years.at(b.first);
+            });
         }
         side.expanded = true;
         side.expand = side.expandTarget = 1;
@@ -1332,7 +1353,7 @@ static void UpdateHoverTargets()
     {
         if (InRect(FilterPopupRect(), g_mouse))
         {
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i <= kFormCount; ++i)
             {
                 if (InRect(FilterPopupRowRect(i), g_mouse))
                 {
@@ -2384,7 +2405,14 @@ static void OpenDetail(int index)
     if (g_cpu)
         for (auto& f : corebase::cpuFields) append(static_cast<const corebase::CpuItem&>(item), f);
     else
-        for (auto& f : corebase::gpuFields) append(static_cast<const corebase::GpuItem&>(item), f);
+    {
+        const auto& gpu = static_cast<const corebase::GpuItem&>(item);
+        for (auto& f : corebase::gpuFields) {
+            if (f.member == &corebase::GpuItem::vram_gb && gpu.vram_gb.empty()) continue;
+            if (f.member == &corebase::GpuItem::vram_mb && !gpu.vram_gb.empty()) continue;
+            append(gpu, f);
+        }
+    }
     for (auto& f : corebase::commonFields) append(item, f);
 
     std::stable_sort(g_detailTiles.begin(), g_detailTiles.end(),
@@ -2589,7 +2617,7 @@ static void DrawFilterPopup()
     FillRRect(popup, 12.0f, Col(17, 23, 38, 252));
     StrokeRRect(popup, 12.0f, Col(62, 73, 101, 220), 1.0f);
 
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i <= kFormCount; ++i)
     {
         D2D1_RECT_F row = FilterPopupRowRect(i);
         bool selected = (i == 0 && g_formFilter < 0) ||
@@ -2894,7 +2922,7 @@ static void HandleLibraryClick(const D2D1_POINT_2F& p)
     {
         if (InRect(FilterPopupRect(), p))
         {
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i <= kFormCount; ++i)
             {
                 if (InRect(FilterPopupRowRect(i), p))
                 {

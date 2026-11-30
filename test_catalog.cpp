@@ -18,9 +18,10 @@ int wmain(int argc, wchar_t** argv)
         auto matches = [brand](const auto& row) { return row.brand == brand; };
         auto sample = std::find_if(catalog.gpus.begin(), catalog.gpus.end(), matches);
         assert(sample != catalog.gpus.end());
-        assert(!sample->vram_gb.empty() && !sample->vram_type.empty());
+        assert((!sample->vram_gb.empty() || !sample->vram_mb.empty()) && !sample->vram_type.empty());
         std::wcout << brand << L" GPU: " << std::count_if(catalog.gpus.begin(), catalog.gpus.end(), matches)
-            << L" | " << sample->model << L" | " << sample->vram_gb << L" GB " << sample->vram_type
+            << L" | " << sample->model << L" | " << (sample->vram_gb.empty() ? sample->vram_mb + L" MB" : sample->vram_gb + L" GB")
+            << L" " << sample->vram_type
             << L" | " << sample->bus_bits << L" bit | TDP "
             << (sample->tdp_w.empty() ? L"--" : sample->tdp_w + L" W") << L'\n';
     }

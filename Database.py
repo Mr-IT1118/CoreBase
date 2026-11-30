@@ -7,18 +7,18 @@ from decimal import Decimal
 from pathlib import Path
 
 DB_PATH = Path(__file__).resolve().with_name("hardware.db")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 BRANDS = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel"}
 GPU_FIELDS = """product_id brand series model form_factor architecture compute_units
-    compute_unit_type base_clock_mhz boost_clock_mhz vram_gb vram_type bus_bits
+    compute_unit_type base_clock_mhz boost_clock_mhz vram_gb vram_mb vram_type bus_bits
     bandwidth_gbps tdp_w recommended_psu_w pcie_interface release_year source_url""".split()
 CPU_FIELDS = """product_id brand series model form_factor architecture cores p_cores
     e_cores threads base_clock_ghz boost_clock_ghz l2_cache_mb l3_cache_mb socket
     memory_support pcie_version tdp_w max_turbo_power_w igpu_model release_year source_url""".split()
 STAMP = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 MEMORY = r"(?:GDDR[0-9]+X?|DDR[0-9]+|HBM(?:[0-9]+E?)?)"
-MEM_SUFFIX = re.compile(r"\s*\[\s*(\d+)\s*GB\s+(" + MEMORY + r")\s*\]\s*$", re.I)
-KEY_SUFFIX = re.compile(r"-(\d+)gb-(" + MEMORY + r")$", re.I)
+MEM_SUFFIX = re.compile(r"\s*\[\s*(\d+)\s*(GB|MB)\s+(" + MEMORY + r")\s*\]\s*$", re.I)
+KEY_SUFFIX = re.compile(r"-(\d+)(gb|mb)-(" + MEMORY + r")$", re.I)
 CLOCK_MHZ = {"MHz": 1, "GHz": 1000}
 CLOCK_GHZ = {"GHz": 1, "MHz": Decimal("0.001")}
 CACHE_MB = {"MB": 1, "KB": Decimal(1) / 1024}
@@ -28,7 +28,7 @@ UNIT_SCALES = {
     "base_clock_ghz": CLOCK_GHZ, "boost_clock_ghz": CLOCK_GHZ,
     "l2_cache_mb": CACHE_MB, "l3_cache_mb": CACHE_MB,
     "bus_bits": {"bit": 1, "bits": 1},
-    "bandwidth_gbps": {"GB/s": 1, "GBps": 1, "Gb/s": Decimal("0.125"),
+    "bandwidth_gbps": {"GB/s": 1, "GBps": 1, "TB/s": 1000, "Gb/s": Decimal("0.125"),
                        "Gbps": Decimal("0.125"), "MB/s": Decimal("0.001")},
     "tdp_w": POWER_W, "recommended_psu_w": POWER_W, "max_turbo_power_w": POWER_W,
 }
@@ -43,6 +43,9 @@ def connect():
     db = sqlite3.connect(DB_PATH, timeout=15)
     try:
         db.row_factory = sqlite3.Row
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version not in (0, 1, 2, SCHEMA_VERSION):
+            raise RuntimeError(f"Unsupported database version {version}")
         if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
             raise RuntimeError("CoreBase needs a local database that supports WAL.")
         db.execute("PRAGMA foreign_keys=ON")
@@ -68,9 +71,22 @@ def _slug(model):
     return value
 
 
-def _series(model):
+DATACENTER_MODEL = re.compile(r"^(?:(GH|GB|H|B|A|L|V|P|T)\d{1,3}|(Tesla))\b", re.I)
+
+
+def capacity_unit(size_mb):
+    return (size_mb // 1024, "GB") if size_mb % 1024 == 0 else (size_mb, "MB")
+
+
+def _series(model, brand):
+    match = DATACENTER_MODEL.match(model) if brand == "NVIDIA" else None
+    if match:
+        return (match[1].upper() if match[1] else "Tesla") + " Series"
     patterns = (
         (r"GeForce (RTX|GTX) (\d{2})\d{2}", r"GeForce \1 \2 Series"),
+        (r"GeForce ([89])\d{3}\b", r"GeForce \1 Series"),
+        (r"GeForce (?:GTX|GTS|GT) ([2-7])\d{2}\b", r"GeForce \g<1>00 Series"),
+        (r"GeForce GTX 9\d{2}\b", "GeForce GTX 900 Series"),
         (r"Radeon RX (\d)\d{3}", r"Radeon RX \g<1>000 Series"),
         (r"Radeon RX (\d)\d{2}\b", r"Radeon RX \g<1>00 Series"),
         (r"(Radeon (?:R[579]|HD|RX Vega))\b", r"\1"),
@@ -83,7 +99,9 @@ def _series(model):
     return None
 
 
-def _gpu_form(model):
+def _gpu_form(model, brand):
+    if brand == "NVIDIA" and DATACENTER_MODEL.match(model):
+        return "Data Center"
     if re.search(r"\b(laptop|notebook|mobile|M\d{3}X?|\d{3,4}M(?:X)?)\b", model, re.I):
         return "Mobile"
     if re.search(r"\b(Quadro|Radeon Pro|Arc Pro|RTX A\d{3,4}|RTX PRO)\b", model, re.I):
@@ -115,44 +133,48 @@ def _normalize(category, record, existing=None):
     if category == "GPU":
         bracket = MEM_SUFFIX.search(model)
         suffix = KEY_SUFFIX.search(old_key)
-        sizes = [int(x[1]) for x in (bracket, suffix) if x]
-        kinds = [x[2].upper() for x in (bracket, suffix) if x]
-        size = row.get("vram_gb", known.get("vram_gb"))
-        if size is not None:
-            if not re.fullmatch(r"\d+", str(size)):
-                raise ValueError(f"Expected whole GB for {model}: {size!r}")
-            sizes.append(int(size))
+        sizes = [int(x[1]) * (1024 if x[2].lower() == "gb" else 1) for x in (bracket, suffix) if x]
+        kinds = [x[3].upper() for x in (bracket, suffix) if x]
+        for field, scale in (("vram_gb", 1024), ("vram_mb", 1)):
+            value = row.get(field, known.get(field))
+            if value is not None:
+                if not re.fullmatch(r"\d+", str(value)):
+                    raise ValueError(f"Expected integer {field} for {model}: {value!r}")
+                sizes.append(int(value) * scale)
         kind = row.get("vram_type", known.get("vram_type"))
         if kind:
             kinds.append(str(kind).strip().upper())
         if (len(set(sizes)) != 1 or sizes[0] <= 0 or len(set(kinds)) != 1
                 or not re.fullmatch(MEMORY, kinds[0])):
             raise ValueError(f"Missing or conflicting VRAM identity for {model}: {sizes}, {kinds}")
-        size, kind = sizes[0], kinds[0]
+        size_mb, kind = sizes[0], kinds[0]
+        size, unit = capacity_unit(size_mb)
         model = MEM_SUFFIX.sub("", model).strip()
-        model = re.sub(r"\s*\(\s*" + str(size) + r"\s*GB\s*\)\s*$", "", model, flags=re.I)
-        model = re.sub(r"\s+" + str(size) + r"\s*GB\s*$", "", model, flags=re.I)
-        row.update(vram_gb=size, vram_type=kind)
+        model = re.sub(rf"\s*\(\s*{size}\s*{unit}\s*\)\s*$", "", model, flags=re.I)
+        model = re.sub(rf"\s+{size}\s*{unit}\s*$", "", model, flags=re.I)
+        row.update(vram_mb=size_mb, vram_gb=size if unit == "GB" else None, vram_type=kind)
         if row.get("compute_units") is not None:
             row.setdefault("compute_unit_type", COMPUTE_TYPES[brand])
-        row.setdefault("series", _series(model))
-        row.setdefault("form_factor", known.get("form_factor") or _gpu_form(model))
-        key = f"{brand.lower()}-{_slug(model)}-{size}gb-{kind.lower()}"
+        row.setdefault("series", _series(model, brand))
+        row.setdefault("form_factor", known.get("form_factor") or _gpu_form(model, brand))
+        key = f"{brand.lower()}-{_slug(model)}-{size}{unit.lower()}-{kind.lower()}"
     else:
         key = f"{brand.lower()}-{_slug(model)}"
     row.update(brand=brand, model=f"{brand} {model}", product_id=key)
     return row
 
 
-def _create_main(db, table):
+def _create_main(db, table, version=3):
     gpu = table == "gpus"
     brands = "'AMD','Intel','NVIDIA'" if gpu else "'AMD','Intel'"
+    forms = "'Desktop','Mobile','Workstation'" + (",'Data Center'" if gpu else "")
     specs = """
         compute_units INTEGER CHECK(compute_units > 0),
         compute_unit_type TEXT,
         base_clock_mhz INTEGER CHECK(base_clock_mhz > 0),
         boost_clock_mhz INTEGER CHECK(boost_clock_mhz > 0),
-        vram_gb INTEGER NOT NULL CHECK(vram_gb > 0),
+        vram_gb INTEGER CHECK(vram_gb > 0),
+        vram_mb INTEGER NOT NULL CHECK(vram_mb > 0),
         vram_type TEXT NOT NULL,
         bus_bits INTEGER CHECK(bus_bits > 0),
         bandwidth_gbps REAL CHECK(bandwidth_gbps > 0),
@@ -180,11 +202,17 @@ def _create_main(db, table):
         CHECK (cores IS NULL OR cores >= coalesce(p_cores,0) + coalesce(e_cores,0)),
         CHECK (brand != 'Intel' OR upper(substr(model,-1)) != 'F' OR igpu_model IS NULL)
     """
+    if gpu:
+        if version >= 3:
+            checks += ", CHECK(vram_gb IS NULL OR vram_gb * 1024 = vram_mb)"
+        else:
+            specs = specs.replace("vram_gb INTEGER CHECK", "vram_gb INTEGER NOT NULL CHECK")
+            specs = specs.replace("vram_mb INTEGER NOT NULL CHECK(vram_mb > 0),", "")
     db.execute(f"""CREATE TABLE {table} (
         product_id TEXT PRIMARY KEY NOT NULL, brand TEXT NOT NULL CHECK(brand IN ({brands})),
         series TEXT, model TEXT NOT NULL,
         form_factor TEXT NOT NULL DEFAULT 'Desktop'
-            CHECK(form_factor IN ('Desktop','Mobile','Workstation')),
+            CHECK(form_factor IN ({forms})),
         architecture TEXT, {specs}, tdp_w INTEGER CHECK(tdp_w > 0),
         release_year INTEGER, source_url TEXT,
         created_at TEXT NOT NULL DEFAULT ({STAMP}), updated_at TEXT NOT NULL DEFAULT ({STAMP}),
@@ -196,28 +224,34 @@ def _create_search(db):
     db.execute("""CREATE VIRTUAL TABLE hardware_fts USING fts5(
         product_id UNINDEXED, category, brand, model, search_tags, tokenize='unicode61')""")
     for table, category in (("gpus", "GPU"), ("cpus", "CPU")):
-        # coalesce preserves searchable tags even when some specifications are unknown.
-        tags = ["new.series", "new.architecture", "new.form_factor"]
-        if category == "GPU":
-            tags += ["new.vram_gb || 'g'", "new.vram_gb || 'gb'", "new.vram_type",
-                     "new.bus_bits || 'bit'", "replace(lower(new.model),' ti','ti')", "new.pcie_interface"]
-        else:
-            tags += ["new.socket", "new.l3_cache_mb || 'mb'", "new.memory_support",
-                     "new.cores || 'c'", "new.threads || 't'", "new.igpu_model"]
-        tag_expr = " || ' ' || ".join(f"coalesce({part},'')" for part in tags)
-        insert = f"""INSERT INTO hardware_fts(product_id,category,brand,model,search_tags)
-            VALUES(new.product_id,'{category}',new.brand,new.model,trim({tag_expr}));"""
-        delete = f"DELETE FROM hardware_fts WHERE product_id=old.product_id AND category='{category}';"
-        for event, statements in (("INSERT", insert), ("UPDATE", delete + insert), ("DELETE", delete)):
-            db.execute(f"CREATE TRIGGER {table}_fts_{event} AFTER {event} ON {table} BEGIN {statements} END")
+        _create_fts_triggers(db, table, category)
 
 
-def _backup_locked():
+def _create_fts_triggers(db, table, category, version=3):
+    # coalesce preserves searchable tags even when some specifications are unknown.
+    tags = ["new.series", "new.architecture", "new.form_factor"]
+    if category == "GPU":
+        if version >= 3:
+            tags.append("new.vram_mb || 'mb'")
+        tags += ["new.vram_gb || 'g'", "new.vram_gb || 'gb'", "new.vram_type",
+                 "new.bus_bits || 'bit'", "replace(lower(new.model),' ti','ti')", "new.pcie_interface"]
+    else:
+        tags += ["new.socket", "new.l3_cache_mb || 'mb'", "new.memory_support",
+                 "new.cores || 'c'", "new.threads || 't'", "new.igpu_model"]
+    tag_expr = " || ' ' || ".join(f"coalesce({part},'')" for part in tags)
+    insert = f"""INSERT INTO hardware_fts(product_id,category,brand,model,search_tags)
+        VALUES(new.product_id,'{category}',new.brand,new.model,trim({tag_expr}));"""
+    delete = f"DELETE FROM hardware_fts WHERE product_id=old.product_id AND category='{category}';"
+    for event, statements in (("INSERT", insert), ("UPDATE", delete + insert), ("DELETE", delete)):
+        db.execute(f"CREATE TRIGGER {table}_fts_{event} AFTER {event} ON {table} BEGIN {statements} END")
+
+
+def _backup_locked(version):
     # init_database holds a writer reservation. A second connection can read all committed WAL pages.
     folder = DB_PATH.parent / "backups"
     folder.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    path = folder / f"{DB_PATH.stem}-v0-{stamp}.db"
+    path = folder / f"{DB_PATH.stem}-v{version}-{stamp}.db"
     path.touch(exist_ok=False)
     try:
         uri = DB_PATH.resolve().as_uri() + "?mode=ro"
@@ -230,6 +264,28 @@ def _backup_locked():
         raise
 
 
+def _create_gpu_indexes(db, version=3):
+    capacity = "vram_mb" if version >= 3 else "vram_gb"
+    db.execute(f"CREATE INDEX gpus_brand_form_vram ON gpus(brand,form_factor,{capacity})")
+    db.execute("CREATE INDEX gpus_memory_bus ON gpus(vram_type,bus_bits)")
+
+
+def _upgrade_gpu_table(db, version):
+    _backup_locked(version)
+    db.execute("ALTER TABLE gpus RENAME TO gpus_old")
+    for event in ("INSERT", "UPDATE", "DELETE"):
+        db.execute(f"DROP TRIGGER gpus_fts_{event}")
+    _create_main(db, "gpus", version + 1)
+    db.execute("DELETE FROM hardware_fts WHERE category='GPU'")
+    _create_fts_triggers(db, "gpus", "GPU", version + 1)
+    # The INSERT trigger rebuilds the GPU search entries as we copy the original rows.
+    columns = ",".join([f for f in GPU_FIELDS if f != "vram_mb"] + ["created_at", "updated_at"])
+    dest, source = (",vram_mb", ",vram_gb*1024") if version == 2 else ("", "")
+    db.execute(f"INSERT INTO gpus ({columns}{dest}) SELECT {columns}{source} FROM gpus_old")
+    db.execute("DROP TABLE gpus_old")
+    _create_gpu_indexes(db, version + 1)
+
+
 def init_database():
     """Upgrade once, under a writer lock, with an independent pre-upgrade backup."""
     with closing(connect()) as db, db:
@@ -240,11 +296,22 @@ def init_database():
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == SCHEMA_VERSION:
             return
+        while version in (1, 2):
+            _upgrade_gpu_table(db, version)
+            db.execute(f"PRAGMA user_version={version + 1}")
+            if version + 1 == SCHEMA_VERSION:
+                return
+            # Each backup must see the committed schema for that step.
+            db.commit()
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == SCHEMA_VERSION:
+                return
         if version != 0:
             raise RuntimeError(f"Unsupported database version {version}")
         objects = db.execute("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'").fetchall()
         if objects:
-            _backup_locked()
+            _backup_locked(0)
         if {r[0] for r in objects} - {"gpus"}:
             raise ValueError("Unrecognized v0 objects. Upgrade stopped to preserve the existing schema.")
         if objects:
@@ -262,8 +329,7 @@ def init_database():
             records_skipped INTEGER NOT NULL CHECK(records_skipped >= 0),
             error_message TEXT, started_at TEXT NOT NULL, finished_at TEXT NOT NULL
         ) STRICT""")
-        db.execute("CREATE INDEX gpus_brand_form_vram ON gpus(brand,form_factor,vram_gb)")
-        db.execute("CREATE INDEX gpus_memory_bus ON gpus(vram_type,bus_bits)")
+        _create_gpu_indexes(db)
         db.execute("CREATE INDEX cpus_brand_socket_cores ON cpus(brand,socket,cores)")
         db.execute("CREATE INDEX cpus_l3_cache ON cpus(l3_cache_mb)")
         _create_search(db)
@@ -343,7 +409,7 @@ def save_cpus(cpus, **batch):
 
 
 def get_gpus(form_factor="Desktop"):
-    """Pass None to include mobile and workstation GPUs."""
+    """Pass None to include every GPU form factor."""
     init_database()
     with closing(connect()) as db:
         sql = "SELECT * FROM gpus"
@@ -351,7 +417,7 @@ def get_gpus(form_factor="Desktop"):
         if form_factor is not None:
             sql += " WHERE form_factor=?"
             params = (form_factor,)
-        return [dict(r) for r in db.execute(sql + " ORDER BY model, vram_gb, vram_type", params)]
+        return [dict(r) for r in db.execute(sql + " ORDER BY model, vram_mb, vram_type", params)]
 
 
 def search_hardware(query):

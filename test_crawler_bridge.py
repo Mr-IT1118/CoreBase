@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import crawler_bridge as bridge
 import database
+from test_collector import H100_TABLE, H200_TABLE, table
 
 
 class BridgeTests(unittest.TestCase):
@@ -54,6 +55,57 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(status["records"], 0)
         collect.assert_called_once_with(["intel"], headless=False, refresh_intel=True, limit_intel=3, report={})
+
+    def test_nvidia_source_failures_are_isolated_and_audited(self):
+        geforce = [table([["", "GeForce RTX 3070"], ["Standard Memory Config", "8GB GDDR6"],
+                          ["Memory Interface Width", "256-bit"]])]
+        h100 = [table([*H100_TABLE, ["Memory Type", "HBM3", "HBM3"]])]
+        h200 = [table([*H200_TABLE, ["Memory Type", "HBM3e", "HBM3e"]])]
+        failure = RuntimeError("HTTP 404")
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps([
+            dict(model="GeForce 8800 GT", memory="512 MB GDDR3", bus="256-bit", form_factor="Desktop",
+                 series="GeForce 8 Series", source_url="https://example.org/8800"),
+            dict(model="H100 SXM", memory="80 GB HBM3", form_factor="Data Center", series="H Series",
+                 source_url="https://example.org/h100"),
+        ]), encoding="utf-8")
+        missing = self.root / "missing.json"
+        cases = (
+            (missing, [geforce, h100, h200], 5, "partial", 1),
+            (missing, [geforce, failure, failure], 1, "partial", 3),
+            (missing, [failure, h100, h200], 4, "partial", 2),
+            (missing, [failure, failure, failure], 0, "failed", 0),
+            (catalog, [geforce, h100, h200], 6, "success", 0),
+            (catalog, [failure, failure, failure], 2, "partial", 3),
+        )
+        for i, (source, pages, count, state, skipped) in enumerate(cases):
+            api = MagicMock()
+            with self.subTest(source=source.name, state=state, count=count), \
+                 patch.dict(sys.modules, {"playwright.sync_api": api}), \
+                 patch.object(database, "DB_PATH", self.root / f"case-{i}.db"), \
+                 patch.object(bridge.collector, "CATALOG_PATH", source), \
+                 patch.object(bridge.collector, "__file__", str(self.root / "collector.py")), \
+                 patch.object(bridge.collector, "navigate"), \
+                 patch.object(bridge.collector, "wait_for_tables", side_effect=pages):
+                code, status = self.invoke("--category", "gpu", "--brand", "nvidia")
+                self.assertEqual((code, status["records"]), (int(state == "failed"), count))
+                report = json.loads((self.root / "collector_report.json").read_text(encoding="utf8"))["brands"]["nvidia"]
+                urls = (bridge.collector.NVIDIA_URL, *bridge.collector.NVIDIA_DATACENTER_URLS)
+                errors = [f"{url}: RuntimeError: HTTP 404" for url, page in zip(urls, pages) if page is failure]
+                if state == "failed":
+                    self.assertIn("All NVIDIA sources failed", report["error"])
+                    for reason in ["catalog:", *errors]:
+                        self.assertIn(reason, report["error"])
+                else:
+                    warnings = report["skipped"]
+                    self.assertEqual([w for w in warnings if not w.startswith("catalog:")], errors)
+                    self.assertEqual(sum(w.startswith("catalog:") for w in warnings), int(source == missing))
+                    if state == "partial":
+                        self.assertIn(f"NVIDIA GPU 跳过 {skipped} 条", status["message"])
+                with closing(sqlite3.connect(database.DB_PATH)) as db:
+                    self.assertEqual(db.execute("SELECT status,records_upserted,records_skipped FROM sync_logs "
+                                                "ORDER BY id DESC LIMIT 1").fetchone(), (state, count, skipped))
+                    self.assertEqual(db.execute("SELECT count(*) FROM gpus").fetchone()[0], count)
 
     def test_amd_background_sync_parses_and_commits_both_snapshots(self):
         def product(**fields):

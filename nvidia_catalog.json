@@ -1,0 +1,381 @@
+[
+  {
+    "model": "GeForce 8800 GTX",
+    "series": "GeForce 8 Series",
+    "form_factor": "Desktop",
+    "memory": "768 MB GDDR3",
+    "bus": "384-bit",
+    "release_year": 2006,
+    "compute_units": 128,
+    "bandwidth_gbps": 86.4,
+    "source_url": "https://www.nvidia.com/content/PDF/Geforce_8800/GeForce_8800_GPU_Architecture_Technical_Brief.pdf"
+  },
+  {
+    "model": "GeForce 8800 GT",
+    "series": "GeForce 8 Series",
+    "form_factor": "Desktop",
+    "memory": "512 MB GDDR3",
+    "bus": "256-bit",
+    "release_year": 2007,
+    "base_clock_mhz": 600,
+    "compute_units": 112,
+    "bandwidth_gbps": 57.6,
+    "pcie_interface": "PCIe 2.0 x16",
+    "source_url": "https://www.msi.com/Graphics-Card/NX8800GTT2D512E/Specification"
+  },
+  {
+    "model": "GeForce 8800 GT",
+    "series": "GeForce 8 Series",
+    "form_factor": "Desktop",
+    "memory": "1 GB GDDR3",
+    "bus": "256-bit",
+    "release_year": null,
+    "source_url": "https://www.msi.com/Graphics-Card/NX8800GTT2D1GE/Specification"
+  },
+  {
+    "model": "GeForce 9800 GT",
+    "series": "GeForce 9 Series",
+    "form_factor": "Desktop",
+    "memory": "512 MB GDDR3",
+    "bus": "256-bit",
+    "release_year": 2008,
+    "source_url": "https://jp.msi.com/Graphics-Card/N9800GT-T2D512/Specification"
+  },
+  {
+    "model": "GeForce GTX 260",
+    "series": "GeForce 200 Series",
+    "form_factor": "Desktop",
+    "memory": "896 MB GDDR3",
+    "bus": "448-bit",
+    "release_year": 2008,
+    "base_clock_mhz": 576,
+    "bandwidth_gbps": 111.9,
+    "tdp_w": 182,
+    "source_url": "https://www.nvidia.com/en-us/drivers/geforce-gtx-260-la/"
+  },
+  {
+    "model": "GeForce GTX 480",
+    "series": "GeForce 400 Series",
+    "form_factor": "Desktop",
+    "memory": "1536 MB GDDR5",
+    "bus": "384-bit",
+    "release_year": 2010,
+    "source_url": "https://www.msi.com/Graphics-Card/N480GTXM2D15/Specification"
+  },
+  {
+    "model": "GeForce GTX 580",
+    "series": "GeForce 500 Series",
+    "form_factor": "Desktop",
+    "memory": "1.5 GB GDDR5",
+    "bus": "384-bit",
+    "release_year": 2010,
+    "base_clock_mhz": 772,
+    "compute_units": 512,
+    "pcie_interface": "PCIe 2.0 x16",
+    "source_url": "https://www.msi.com/Graphics-Card/N580GTXM2D15D5/Specification"
+  },
+  {
+    "model": "GeForce GTX 680",
+    "series": "GeForce 600 Series",
+    "form_factor": "Desktop",
+    "memory": "2 GB GDDR5",
+    "bus": "256-bit",
+    "release_year": 2012,
+    "compute_units": 1536,
+    "bandwidth_gbps": 192.2,
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-680/specifications/"
+  },
+  {
+    "model": "GeForce GTX 780",
+    "series": "GeForce 700 Series",
+    "form_factor": "Desktop",
+    "memory": "3 GB GDDR5",
+    "bus": "384-bit",
+    "release_year": 2013,
+    "compute_units": 2304,
+    "bandwidth_gbps": 288.4,
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-780/specifications/"
+  },
+  {
+    "model": "GeForce GTX 980",
+    "series": "GeForce GTX 900 Series",
+    "form_factor": "Desktop",
+    "memory": "4 GB GDDR5",
+    "bus": "256-bit",
+    "release_year": 2014,
+    "architecture": "Maxwell",
+    "compute_units": 2048,
+    "source_url": "https://www.nvidia.com/en-in/geforce/900-series/"
+  },
+  {
+    "model": "GeForce GTX TITAN X",
+    "series": "TITAN Series",
+    "form_factor": "Desktop",
+    "memory": "12 GB GDDR5",
+    "bus": "384-bit",
+    "release_year": 2015,
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-titan-x/specifications/"
+  },
+  {
+    "model": "GeForce GTX 1080",
+    "series": "GeForce GTX 10 Series",
+    "form_factor": "Desktop",
+    "memory": "8 GB GDDR5X",
+    "bus": "256-bit",
+    "release_year": 2016,
+    "source_url": "https://www.gigabyte.com/us/Graphics-Card/GV-N1080D5X-8GD-B/sp"
+  },
+  {
+    "model": "GeForce GTX 1660 Ti",
+    "series": "GeForce GTX 16 Series",
+    "form_factor": "Desktop",
+    "memory": "6 GB GDDR6",
+    "bus": "192-bit",
+    "release_year": 2019,
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/compare/"
+  },
+  {
+    "model": "GeForce RTX 2080 Ti",
+    "series": "GeForce RTX 20 Series",
+    "form_factor": "Desktop",
+    "memory": "11 GB GDDR6",
+    "bus": "352-bit",
+    "release_year": 2018,
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/compare/"
+  },
+  {
+    "model": "GeForce RTX 3090 Ti",
+    "series": "GeForce RTX 30 Series",
+    "form_factor": "Desktop",
+    "memory": "24 GB GDDR6X",
+    "bus": "384-bit",
+    "release_year": 2022,
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/compare/"
+  },
+  {
+    "model": "GeForce RTX 4090",
+    "series": "GeForce RTX 40 Series",
+    "form_factor": "Desktop",
+    "memory": "24 GB GDDR6X",
+    "bus": "384-bit",
+    "release_year": 2022,
+    "compute_units": 16384,
+    "architecture": "Ada Lovelace",
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/compare/"
+  },
+  {
+    "model": "GeForce RTX 5090",
+    "series": "GeForce RTX 50 Series",
+    "form_factor": "Desktop",
+    "memory": "32 GB GDDR7",
+    "bus": "512-bit",
+    "release_year": 2025,
+    "source_url": "https://www.nvidia.com/en-us/geforce/graphics-cards/compare/"
+  },
+  {
+    "model": "Quadro FX 5800",
+    "series": "Quadro FX Series",
+    "form_factor": "Workstation",
+    "memory": "4 GB GDDR3",
+    "bus": "512-bit",
+    "release_year": 2008,
+    "compute_units": 240,
+    "bandwidth_gbps": 102,
+    "tdp_w": 189,
+    "source_url": "https://www.nvidia.com/docs/IO/40049/NV_DS_QFX_5800_US_Sep08_LowRes.pdf"
+  },
+  {
+    "model": "Quadro K5000",
+    "series": "Quadro K Series",
+    "form_factor": "Workstation",
+    "memory": "4 GB GDDR5",
+    "bus": "256-bit",
+    "release_year": 2012,
+    "architecture": "Kepler",
+    "compute_units": 1536,
+    "source_url": "https://www.nvidia.com/docs/IO/40049/NV_DS_QUADRO_K5000_Aug12_FNL_US_HR.pdf"
+  },
+  {
+    "model": "Quadro M6000",
+    "series": "Quadro M Series",
+    "form_factor": "Workstation",
+    "memory": "24 GB GDDR5",
+    "bus": "384-bit",
+    "release_year": 2016,
+    "architecture": "Maxwell",
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/NV-DS-Quadro-M6000-24GB-US-NV-fnl-HR.pdf"
+  },
+  {
+    "model": "Quadro P6000",
+    "series": "Quadro P Series",
+    "form_factor": "Workstation",
+    "memory": "24 GB GDDR5X",
+    "bus": "384-bit",
+    "release_year": 2016,
+    "architecture": "Pascal",
+    "compute_units": 3840,
+    "source_url": "https://images.nvidia.com/content/pdf/quadro/data-sheets/192152-NV-DS-Quadro-P6000-US-12Sept-NV-FNL-WEB.pdf"
+  },
+  {
+    "model": "Quadro RTX 6000",
+    "series": "Quadro RTX Series",
+    "form_factor": "Workstation",
+    "memory": "24 GB GDDR6",
+    "bus": "384-bit",
+    "release_year": 2018,
+    "architecture": "Turing",
+    "compute_units": 4608,
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/quadro-rtx-6000-us-nvidia-704093-r4-web.pdf"
+  },
+  {
+    "model": "RTX A6000",
+    "series": "RTX A Series",
+    "form_factor": "Workstation",
+    "memory": "48 GB GDDR6",
+    "bus": "384-bit",
+    "release_year": 2020,
+    "architecture": "Ampere",
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/products/workstations/nvidia-rtx-a6000-datasheet.pdf"
+  },
+  {
+    "model": "RTX 6000 Ada Generation",
+    "series": "RTX Ada Series",
+    "form_factor": "Workstation",
+    "memory": "48 GB GDDR6",
+    "bus": "384-bit",
+    "release_year": 2022,
+    "architecture": "Ada Lovelace",
+    "compute_units": 18176,
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/rtx-6000/proviz-print-rtx6000-datasheet-web-2504660.pdf"
+  },
+  {
+    "model": "RTX PRO 6000 Blackwell Workstation Edition",
+    "series": "RTX PRO Series",
+    "form_factor": "Workstation",
+    "memory": "96 GB GDDR7",
+    "bus": "512-bit",
+    "release_year": 2025,
+    "architecture": "Blackwell",
+    "bandwidth_gbps": 1792,
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/data-center/rtx-pro-6000-blackwell-workstation-edition/workstation-blackwell-rtx-pro-6000-workstation-edition-nvidia-us-3519208-web.pdf"
+  },
+  {
+    "model": "Tesla C1060",
+    "series": "Tesla Series",
+    "form_factor": "Data Center",
+    "memory": "4 GB GDDR3",
+    "bus": "512-bit",
+    "release_year": 2008,
+    "bandwidth_gbps": 102,
+    "source_url": "https://www.nvidia.com/docs/IO/43395/BD-04111-001_v06.pdf"
+  },
+  {
+    "model": "Tesla K80",
+    "series": "Tesla Series",
+    "form_factor": "Data Center",
+    "memory": "24 GB GDDR5",
+    "bus": "2x 384-bit",
+    "release_year": 2014,
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/tesla-product-literature/Tesla-K80-BoardSpec-07317-001-v05.pdf"
+  },
+  {
+    "model": "Tesla V100 SXM2",
+    "series": "Tesla Series",
+    "form_factor": "Data Center",
+    "memory": "16 GB HBM2",
+    "bus": null,
+    "release_year": 2017,
+    "architecture": "Volta",
+    "compute_units": 5120,
+    "tdp_w": 300,
+    "source_url": "https://images.nvidia.com/content/pdf/vgpu/data-sheet/nvidia-v100.pdf"
+  },
+  {
+    "model": "Tesla V100 SXM2",
+    "series": "Tesla Series",
+    "form_factor": "Data Center",
+    "memory": "32 GB HBM2",
+    "bus": null,
+    "release_year": 2018,
+    "architecture": "Volta",
+    "compute_units": 5120,
+    "tdp_w": 300,
+    "source_url": "https://images.nvidia.com/content/pdf/vgpu/data-sheet/nvidia-v100.pdf"
+  },
+  {
+    "model": "A100 SXM4",
+    "series": "A Series",
+    "form_factor": "Data Center",
+    "memory": "80 GB HBM2E",
+    "bus": null,
+    "release_year": 2020,
+    "architecture": "Ampere",
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf"
+  },
+  {
+    "model": "L4",
+    "series": "L Series",
+    "form_factor": "Data Center",
+    "memory": "24 GB GDDR6",
+    "bus": null,
+    "release_year": 2023,
+    "architecture": "Ada Lovelace",
+    "source_url": "https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/l4/PB-11316-001_v01.pdf"
+  },
+  {
+    "model": "H100 SXM",
+    "series": "H Series",
+    "form_factor": "Data Center",
+    "memory": "80 GB HBM3",
+    "bus": null,
+    "release_year": 2022,
+    "architecture": "Hopper",
+    "compute_units": 16896,
+    "source_url": "https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth/"
+  },
+  {
+    "model": "H100 NVL",
+    "series": "H Series",
+    "form_factor": "Data Center",
+    "memory": "94 GB HBM3",
+    "bus": null,
+    "release_year": 2023,
+    "architecture": "Hopper",
+    "bandwidth_gbps": 3900,
+    "source_url": "https://resources.nvidia.com/en-us-gpu-resources/h100-datasheet-24306"
+  },
+  {
+    "model": "H200 SXM",
+    "series": "H Series",
+    "form_factor": "Data Center",
+    "memory": "141 GB HBM3E",
+    "bus": null,
+    "release_year": 2024,
+    "architecture": "Hopper",
+    "bandwidth_gbps": 4800,
+    "tdp_w": 700,
+    "source_url": "https://resources.nvidia.com/en-us-gpu-resources/hpc-datasheet-sc23"
+  },
+  {
+    "model": "H200 NVL",
+    "series": "H Series",
+    "form_factor": "Data Center",
+    "memory": "141 GB HBM3E",
+    "bus": null,
+    "release_year": 2024,
+    "architecture": "Hopper",
+    "bandwidth_gbps": 4800,
+    "tdp_w": 600,
+    "source_url": "https://resources.nvidia.com/en-us-gpu-resources/hpc-datasheet-sc23"
+  },
+  {
+    "model": "B200",
+    "series": "B Series",
+    "form_factor": "Data Center",
+    "memory": "180 GB HBM3E",
+    "bus": null,
+    "release_year": 2024,
+    "architecture": "Blackwell",
+    "source_url": "https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory-h100-h200-b200/latest/components.html"
+  }
+]
