@@ -259,6 +259,7 @@ static std::mutex g_hwMutex;
 static std::atomic<bool> g_hwScanning{ false };
 static std::thread g_hwThread;
 static std::wstring g_hwScanNote = L"正在读取本机硬件…";
+static float g_hwReveal = 0.0f;
 static D2D1_RECT_F g_hwRefreshRect{ 1340.0f, 232.0f, 1496.0f, 268.0f };
 static float g_hwRefreshHover = 0.0f, g_hwRefreshHoverVel = 0.0f;
 static float g_hwRefreshHoverTarget = 0.0f;
@@ -281,6 +282,10 @@ static float g_dragOffset = 0;
 static float g_gridScroll = 0, g_gridTarget = 0, g_gridVel = 0, g_gridMax = 0;
 static float g_gridReveal = 1.0f, g_gridRevealVel = 0.0f;
 static int g_gridRevealDir = 1;   // 1: 向下，-1: 向上
+static std::vector<int> g_prevSlots;
+static float g_prevScroll = 0.0f;
+static float g_prevFade = 0.0f, g_prevFadeVel = 0.0f;
+static bool g_prevValid = false;
 static const D2D1_RECT_F gridView{ CONTENT_L - 8, GRID_TOP - 5, CONTENT_R + 8, FOOTER_LINE_Y - 12 };
 static const D2D1_RECT_F leftTab{742,101,839,143}, rightTab{853,101,953,143}, syncButton{970,101,1077,143};
 static bool CpuFirst() { return g_brand != 0; }   // Intel / AMD 把 CPU 放在前面
@@ -2148,8 +2153,23 @@ static void StartHardwareScan()
     StartAnimation();
 }
 
-static void ApplyFilters(bool animate = true, int direction = 1)
+static void ApplyFilters(bool animate = true, int direction = 1, bool captureOld = true)
 {
+    if (animate && captureOld)
+    {
+        g_prevSlots = g_slots;
+        g_prevScroll = g_gridScroll;
+        g_prevFade = g_prevSlots.empty() ? 0.0f : 1.0f;
+        g_prevFadeVel = 0.0f;
+        g_prevValid = !g_prevSlots.empty();
+    }
+    else
+    {
+        g_prevValid = false;
+        g_prevSlots.clear();
+        g_prevFade = g_prevFadeVel = 0.0f;
+    }
+
     g_slots.clear();
     auto needle = Lower(g_searchText);
     for (int i = 0; i < static_cast<int>(g_cards.size()); ++i)
@@ -2245,7 +2265,7 @@ static void RebuildLibrary()
     }
     if (g_catalog.immutable) g_syncStatus += L"  ·  只读主库快照";
     if (!g_dbError.empty()) g_syncStatus = L"读取失败  " + g_dbError;
-    ApplyFilters();
+    ApplyFilters(true, 1, false);
 }
 static void ResetLibraryState()
 {
@@ -2554,8 +2574,27 @@ static void UpdateAnimation(float dt)
 
     g_gridScroll = SmoothDamp(g_gridScroll, g_gridTarget, g_gridVel, 0.10f, dt);
     if (std::abs(g_gridScroll - g_gridTarget) < 0.05f) { g_gridScroll = g_gridTarget; g_gridVel = 0; }
-    g_gridReveal = SmoothDamp(g_gridReveal, 1.0f, g_gridRevealVel, 0.16f, dt);
-    if (g_gridReveal > 0.999f) g_gridReveal = 1.0f;
+
+    if (g_prevValid)
+    {
+        g_prevFade = SmoothDamp(g_prevFade, 0.0f, g_prevFadeVel, 0.22f, dt);
+        if (g_prevFade < 0.01f)
+        {
+            g_prevFade = 0.0f;
+            g_prevValid = false;
+            g_prevSlots.clear();
+        }
+    }
+
+    // 旧卡片先淡出，随后新卡片再淡入，避免两套内容同时清晰叠在一起。
+    if (!g_prevValid || g_prevFade < 0.55f)
+    {
+        g_gridReveal = SmoothDamp(g_gridReveal, 1.0f, g_gridRevealVel, 0.16f, dt);
+        if (g_gridReveal > 0.999f) g_gridReveal = 1.0f;
+    }
+
+    if (g_hwReveal < 1.0f)
+        g_hwReveal = std::min(1.0f, g_hwReveal + dt / 1.15f);
     g_hoverCard = (g_page == Page::Library && !g_navActive && !g_filterOpen && g_detail < 0) ? CardAt(g_mouse) : -1;
     for (int slot = FirstSlot(); slot < EndSlot(); ++slot)
     {
@@ -2612,6 +2651,8 @@ static bool NeedsContinuousFrames()
     }
     if (!Nearly(g_gridScroll, g_gridTarget, 0.05f) || g_hoverCard >= 0) return true;
     if (!Nearly(g_gridReveal, 1.0f, 0.004f)) return true;
+    if (g_prevValid) return true;
+    if (g_hwReveal < 0.999f) return true;
     for (int slot = FirstSlot(); slot < EndSlot(); ++slot)
         if (g_cards[g_slots[slot]].hover > 0.004f) return true;
 
@@ -2906,35 +2947,45 @@ static void DrawHardwarePanel()
 
     g_rt->PushAxisAlignedClip(D2D1::RectF(440.0f, 292.0f, 1506.0f, 750.0f),
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    int rowIndex = 0;
     for (const auto& row : rows)
     {
-        if (g_hwGrad)
+        float rowReveal = EaseOutCubic(Clamp01(
+            (g_hwReveal - rowIndex * 0.075f) / 0.55f));
+        if (rowReveal > 0.001f)
         {
-            TextBrush(row.label, g_fonts.sideGroup,
-                D2D1::RectF(labelX, y, 552.0f, y + 20.0f), g_hwGrad);
-        }
-        else
-        {
-            Text(row.label, g_fonts.sideGroup,
-                D2D1::RectF(labelX, y, 552.0f, y + 20.0f), Col(150, 224, 255));
-        }
-
-        float ly = y;
-        for (const auto& line : row.lines)
-        {
+            float drawY = y + (1.0f - rowReveal) * 7.0f;
+            PushLayer(rowReveal);
             if (g_hwGrad)
             {
-                TextBrush(line, g_fonts.hwList,
-                    D2D1::RectF(valueX, ly, 1492.0f, ly + 20.0f), g_hwGrad);
+                TextBrush(row.label, g_fonts.sideGroup,
+                    D2D1::RectF(labelX, drawY, 552.0f, drawY + 20.0f), g_hwGrad);
             }
             else
             {
-                Text(line, g_fonts.hwList,
-                    D2D1::RectF(valueX, ly, 1492.0f, ly + 20.0f), Col(226, 238, 255));
+                Text(row.label, g_fonts.sideGroup,
+                    D2D1::RectF(labelX, drawY, 552.0f, drawY + 20.0f), Col(150, 224, 255));
             }
-            ly += lineH;
+
+            float ly = drawY;
+            for (const auto& line : row.lines)
+            {
+                if (g_hwGrad)
+                {
+                    TextBrush(line, g_fonts.hwList,
+                        D2D1::RectF(valueX, ly, 1492.0f, ly + 20.0f), g_hwGrad);
+                }
+                else
+                {
+                    Text(line, g_fonts.hwList,
+                        D2D1::RectF(valueX, ly, 1492.0f, ly + 20.0f), Col(226, 238, 255));
+                }
+                ly += lineH;
+            }
+            PopLayer();
         }
         y += std::max<size_t>(1, row.lines.size()) * lineH + rowGap;
+        ++rowIndex;
     }
     g_rt->PopAxisAlignedClip();
 
@@ -3444,6 +3495,25 @@ static void DrawCpuArt(float x, float y, D2D1_COLOR_F color)
         DWRITE_TEXT_ALIGNMENT_CENTER,DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 }
 
+static void PaintCard(const CatalogCard& card, const D2D1_RECT_F& box,
+    D2D1_COLOR_F accent, float hover)
+{
+    float x = box.left, y = box.top;
+    FillRRect(box, 14, Col(22,28,43));
+    StrokeRRect(box, 14, hover > 0.01f ? Alpha(accent,0.25f + 0.65f * hover) : Col(51,61,81), 1.2f);
+    Text(card.item->form_factor, g_fonts.tag, {x+18,y+12,box.right-18,y+32}, accent);
+    Wrapped(card.item->model, g_fonts.specValue, {x+18,y+38,box.right-16,y+90}, Col(241,246,254));
+
+    if (g_cpu) DrawCpuArt(x+68,y+154,accent);
+    else DrawGpuArt({x+8,y+106,x+132,y+198},accent,hover,hover);
+    for (int i = 0; i < 3; ++i)
+    {
+        float top = y + 88 + 44.0f * i;
+        Text(card.specs[i].first, g_fonts.specLabel, {x+142,top,box.right-7,top+18},Col(156,168,191));
+        Text(card.specs[i].second, g_fonts.specValue, {x+142,top+15,box.right-6,top+42},Col(231,239,250));
+    }
+}
+
 static void DrawCard(int slot)
 {
     const auto& card = g_cards[g_slots[slot]];
@@ -3456,7 +3526,6 @@ static void DrawCard(int slot)
     float enter = CardEnter(slot) * EaseOutCubic(local);
     if (enter <= 0.001f) return;
 
-    float x = box.left, y = box.top;
     float cx = (box.left + box.right) * 0.5f;
     float cy = (box.top + box.bottom) * 0.5f;
     float scale = 0.97f + 0.03f * enter;
@@ -3465,19 +3534,7 @@ static void DrawCard(int slot)
 
     auto paintCard = [&]()
     {
-        FillRRect(box, 14, Col(22,28,43));
-        StrokeRRect(box, 14, card.hover > 0.01f ? Alpha(accent,0.25f + 0.65f * card.hover) : Col(51,61,81), 1.2f);
-        Text(card.item->form_factor, g_fonts.tag, {x+18,y+12,box.right-18,y+32}, accent);
-        Wrapped(card.item->model, g_fonts.specValue, {x+18,y+38,box.right-16,y+90}, Col(241,246,254));
-
-        if (g_cpu) DrawCpuArt(x+68,y+154,accent);
-        else DrawGpuArt({x+8,y+106,x+132,y+198},accent,card.hover,card.hover);
-        for (int i = 0; i < 3; ++i)
-        {
-            float top = y + 88 + 44.0f * i;
-            Text(card.specs[i].first, g_fonts.specLabel, {x+142,top,box.right-7,top+18},Col(156,168,191));
-            Text(card.specs[i].second, g_fonts.specValue, {x+142,top+15,box.right-6,top+42},Col(231,239,250));
-        }
+        PaintCard(card, box, accent, card.hover);
     };
 
     D2D1_MATRIX_3X2_F saved{};
@@ -3824,6 +3881,28 @@ static void DrawFilterPopup()
     g_rt->SetTransform(saved);
 }
 
+static void DrawOldCards()
+{
+    if (!g_prevValid || g_prevFade <= 0.01f) return;
+    auto accent = Accent();
+
+    for (int i = 0; i < static_cast<int>(g_prevSlots.size()); ++i)
+    {
+        int index = g_prevSlots[i];
+        if (index < 0 || index >= static_cast<int>(g_cards.size())) continue;
+        int col = i % 3;
+        int row = i / 3;
+        float x = CONTENT_L + col * (CARD_W + CARD_GAP);
+        float y = GRID_TOP + row * (CARD_H + CARD_GAP) - g_prevScroll;
+        D2D1_RECT_F box = D2D1::RectF(x, y, x + CARD_W, y + CARD_H);
+        if (box.bottom < gridView.top || box.top > gridView.bottom) continue;
+
+        PushLayer(g_prevFade);
+        PaintCard(g_cards[index], box, accent, 0.0f);
+        PopLayer();
+    }
+}
+
 static void DrawLibrary()
 {
     DrawPanelChrome();
@@ -3831,6 +3910,7 @@ static void DrawLibrary()
     DrawSidebar();
 
     g_rt->PushAxisAlignedClip(gridView,D2D1_ANTIALIAS_MODE_ALIASED);
+    DrawOldCards();
     for (int slot = FirstSlot(); slot < EndSlot(); ++slot) DrawCard(slot);
     g_rt->PopAxisAlignedClip();
     Scrollbar(CONTENT_R+13,gridView.top,gridView.bottom,g_gridScroll,g_gridMax);
@@ -3912,21 +3992,22 @@ static void DrawScene()
     if (g_navActive)
     {
         float p = Clamp01(g_navT);
+        float fade = EaseInOutCubic(p);
 
         if (g_navDirection > 0)
         {
-            // 首页 → 显卡库：库面板从右侧滑入，首页做轻微视差后退
+            // 首页 → 显卡库：首页淡出并轻微后退，库面板从右侧滑入覆盖
             float homeE = EaseInOutCubic(p);
             float panelE = EaseOutCubic(p);
-            DrawPageLayer(Page::Home, 1.0f, -56.0f * homeE, 1.0f - 0.012f * homeE);
+            DrawPageLayer(Page::Home, 1.0f - fade, -56.0f * homeE, 1.0f - 0.012f * homeE);
             DrawPageLayer(Page::Library, 1.0f, (DESIGN_W + 90.0f) * (1.0f - panelE), 1.0f);
         }
         else
         {
-            // 显卡库 → 首页：首页从左侧归位，库面板向右滑出
+            // 显卡库 → 首页：库面板向右滑出，首页从左侧淡入归位
             float homeE = EaseOutCubic(p);
             float panelE = EaseInOutCubic(p);
-            DrawPageLayer(Page::Home, 1.0f, -56.0f * (1.0f - homeE), 1.0f);
+            DrawPageLayer(Page::Home, fade, -56.0f * (1.0f - homeE), 1.0f);
             DrawPageLayer(Page::Library, 1.0f, (DESIGN_W + 90.0f) * panelE, 1.0f);
         }
     }
@@ -4286,6 +4367,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_HW_READY:
+        g_hwReveal = 0.0f;
         g_hwScanNote = L"已读取本机硬件";
         InvalidateRect(hWnd, nullptr, FALSE);
         StartAnimation();
