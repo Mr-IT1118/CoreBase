@@ -260,7 +260,7 @@ static std::atomic<bool> g_hwScanning{ false };
 static std::thread g_hwThread;
 static std::wstring g_hwScanNote = L"正在读取本机硬件…";
 static float g_hwReveal = 0.0f;
-static D2D1_RECT_F g_hwRefreshRect{ 1340.0f, 232.0f, 1496.0f, 268.0f };
+static D2D1_RECT_F g_hwRefreshRect{ 1370.0f, 324.0f, 1496.0f, 354.0f };
 static float g_hwRefreshHover = 0.0f, g_hwRefreshHoverVel = 0.0f;
 static float g_hwRefreshHoverTarget = 0.0f;
 static constexpr UINT WM_HW_READY = WM_APP + 61;
@@ -1238,6 +1238,83 @@ static std::wstring FormatGHz(const std::wstring& mhz)
     return buf;
 }
 
+static std::wstring FormatMemorySize(unsigned long long bytes)
+{
+    if (bytes == 0) return L"";
+    double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+    wchar_t buf[32]{};
+    if (gb >= 1.0)
+        swprintf_s(buf, L"%.0fGB", gb);
+    else
+        swprintf_s(buf, L"%.0fMB", gb * 1024.0);
+    return buf;
+}
+
+static std::wstring FormatUptime()
+{
+    unsigned long long seconds = GetTickCount64() / 1000;
+    unsigned long long days = seconds / 86400;
+    unsigned long long hours = (seconds % 86400) / 3600;
+    unsigned long long minutes = (seconds % 3600) / 60;
+    unsigned long long secs = seconds % 60;
+    wchar_t buf[128]{};
+    swprintf_s(buf, L"%llu天%llu小时%llu分钟%llu秒", days, hours, minutes, secs);
+    return buf;
+}
+
+static std::wstring CpuBrandName(std::wstring name, const std::wstring& cores)
+{
+    if (name.find(L"Intel") != std::wstring::npos)
+    {
+        name = ReplaceAll(name, L"10th Gen ", L"第十");
+        name = ReplaceAll(name, L"11th Gen ", L"第十一");
+        name = ReplaceAll(name, L"12th Gen ", L"第十二");
+        name = ReplaceAll(name, L"13th Gen ", L"第十三");
+        name = ReplaceAll(name, L"14th Gen ", L"第十四");
+        name = ReplaceAll(name, L"Intel(R) Core(TM) ", L"酷睿 ");
+        name = ReplaceAll(name, L"Intel(R) ", L"");
+        name = L"英特尔 " + TrimText(name);
+    }
+    else if (name.find(L"AMD") != std::wstring::npos || name.find(L"Ryzen") != std::wstring::npos)
+    {
+        name = ReplaceAll(name, L"AMD Ryzen ", L"锐龙 ");
+        name = ReplaceAll(name, L"AMD ", L"");
+        name = L"AMD " + TrimText(name);
+    }
+    if (!cores.empty()) name += L" " + cores + L"核";
+    return name;
+}
+
+static std::wstring GpuVendor(const std::wstring& name)
+{
+    std::wstring lower = Lower(name);
+    if (lower.find(L"nvidia") != std::wstring::npos) return L"NVIDIA";
+    if (lower.find(L"intel") != std::wstring::npos) return L"Intel";
+    if (lower.find(L"amd") != std::wstring::npos || lower.find(L"radeon") != std::wstring::npos)
+        return L"AMD";
+    return L"显示芯片";
+}
+
+static bool IsIntegratedIntelGpu(const std::wstring& name)
+{
+    std::wstring lower = Lower(name);
+    if (lower.find(L"intel") == std::wstring::npos) return false;
+
+    if (lower.find(L"arc") != std::wstring::npos)
+    {
+        static const wchar_t* discrete[] = {
+            L"arc(tm) a", L"arc a", L"arc(tm) b", L"arc b", L"arc pro"
+        };
+        for (const wchar_t* key : discrete)
+            if (lower.find(key) != std::wstring::npos) return false;
+        return lower.find(L"graphics") != std::wstring::npos;
+    }
+
+    return lower.find(L"uhd") != std::wstring::npos ||
+        lower.find(L"hd graphics") != std::wstring::npos ||
+        lower.find(L"iris") != std::wstring::npos;
+}
+
 static std::wstring MemoryTypeName(const std::wstring& code)
 {
     switch (std::wcstol(code.c_str(), nullptr, 10))
@@ -1549,9 +1626,16 @@ static std::vector<std::wstring> ReadEdidMonitorLines()
 
             std::wstring name = EdidMonitorName(edid);
             if (name.empty()) name = L"显示器";
-            std::wstring id = EdidManufacturer(edid) + EdidProductCode(edid);
+            std::wstring mfg = EdidManufacturer(edid);
+            std::wstring id = mfg + EdidProductCode(edid);
             std::wstring line = name;
-            if (!id.empty()) line += L" [" + id + L"]";
+            if (!id.empty())
+            {
+                if (mfg == L"SAC")
+                    line += L" [盛色 " + id + L"]";
+                else
+                    line += L" [" + id + L"]";
+            }
 
             if (edid.size() >= 23 && edid[21] > 0 && edid[22] > 0)
             {
@@ -1618,8 +1702,7 @@ static void FillNativeHardware(std::vector<HwTile>& tiles)
     std::wstring boardMfr = RegString(HKEY_LOCAL_MACHINE, biosKey, L"BaseBoardManufacturer");
     std::wstring boardModel = RegString(HKEY_LOCAL_MACHINE, biosKey, L"BaseBoardProduct");
     if (!boardMfr.empty() || !boardModel.empty())
-        put(2, boardModel.empty() ? boardMfr : boardModel,
-            boardModel.empty() ? L"主板" : boardMfr);
+        put(2, TrimText(boardMfr + L" " + boardModel), L"");
 
     std::wstring biosVersion = RegString(HKEY_LOCAL_MACHINE, biosKey, L"BIOSVersion");
     std::wstring biosVendor = RegString(HKEY_LOCAL_MACHINE, biosKey, L"BIOSVendor");
@@ -1650,9 +1733,8 @@ static void FillNativeHardware(std::vector<HwTile>& tiles)
             }
         }
         std::wstring detail;
-        if (physical > 0) detail = std::to_wstring(physical) + L" 核";
         if (si.dwNumberOfProcessors > 0)
-            detail += (detail.empty() ? L"" : L" / ") + std::to_wstring(si.dwNumberOfProcessors) + L" 线程";
+            detail = std::to_wstring(si.dwNumberOfProcessors) + L" 线程";
         DWORD mhz = RegDword(HKEY_LOCAL_MACHINE, cpuKey, L"~MHz");
         if (mhz > 0)
         {
@@ -1660,18 +1742,21 @@ static void FillNativeHardware(std::vector<HwTile>& tiles)
             swprintf_s(buf, L"%.2f GHz", mhz / 1000.0);
             detail += (detail.empty() ? L"" : L" · ") + std::wstring(buf);
         }
-        put(1, cpuName, detail);
+        put(1, CpuBrandName(cpuName, physical > 0 ? std::to_wstring(physical) : L""), detail);
     }
 
     // 内存
     if (needs(3))
     {
-        MEMORYSTATUSEX memory{};
-        memory.dwLength = sizeof(memory);
-        if (GlobalMemoryStatusEx(&memory))
+        unsigned long long installedKB = 0;
+        if (GetPhysicallyInstalledSystemMemory(&installedKB))
+            put(3, FormatMemorySize(installedKB * 1024), L"物理内存");
+        else
         {
-            std::wstring total = FormatBytes(memory.ullTotalPhys);
-            put(3, total, L"物理内存");
+            MEMORYSTATUSEX memory{};
+            memory.dwLength = sizeof(memory);
+            if (GlobalMemoryStatusEx(&memory))
+                put(3, FormatMemorySize(memory.ullTotalPhys), L"物理内存");
         }
     }
 
@@ -1688,8 +1773,14 @@ static void FillNativeHardware(std::vector<HwTile>& tiles)
             if (!device.DeviceString[0] || IsVirtualGpuName(device.DeviceString)) continue;
             bool duplicate = false;
             for (const auto& line : gpuLines)
-                if (line == device.DeviceString) { duplicate = true; break; }
-            if (!duplicate) gpuLines.push_back(device.DeviceString);
+                if (line.find(device.DeviceString) == 0) { duplicate = true; break; }
+            if (!duplicate)
+            {
+                std::wstring line = device.DeviceString;
+                std::wstring vendor = GpuVendor(line);
+                if (!vendor.empty()) line += L"（" + vendor + L"）";
+                gpuLines.push_back(std::move(line));
+            }
             if (gpuLines.size() >= 3) break;
         }
         if (!gpuLines.empty())
@@ -1757,29 +1848,56 @@ static void FillNativeHardware(std::vector<HwTile>& tiles)
             auto* adapter = reinterpret_cast<PIP_ADAPTER_INFO>(buffer.data());
             if (GetAdaptersInfo(adapter, &size) == ERROR_SUCCESS)
             {
-                for (auto* current = adapter; current; current = current->Next)
+                std::vector<std::wstring> lines;
+                for (auto* current = adapter; current && lines.size() < 3; current = current->Next)
                 {
                     if (current->Type == MIB_IF_TYPE_LOOPBACK) continue;
                     std::wstring ip = NarrowToWide(current->IpAddressList.IpAddress.String);
                     if (ip.empty() || ip == L"0.0.0.0") continue;
                     std::wstring name = NarrowToWide(current->Description);
-                    wchar_t mac[32]{};
-                    swprintf_s(mac, L"%02X-%02X-%02X-%02X-%02X-%02X",
-                        current->Address[0], current->Address[1], current->Address[2],
-                        current->Address[3], current->Address[4], current->Address[5]);
-                    put(7, name.empty() ? L"网络适配器" : name, ip + L" · " + mac);
-                    break;
+                    if (name.empty()) name = L"网络适配器";
+                    std::wstring line = name + L"（" + ip + L"）";
+                    if (std::find(lines.begin(), lines.end(), line) == lines.end())
+                        lines.push_back(std::move(line));
+                }
+                if (!lines.empty())
+                {
+                    std::wstring value;
+                    for (const auto& line : lines)
+                    {
+                        if (!value.empty()) value += L"\n";
+                        value += line;
+                    }
+                    put(7, value, L"");
                 }
             }
         }
     }
 
     // 音频
-    if (needs(8) && waveOutGetNumDevs() > 0)
+    if (needs(8))
     {
-        WAVEOUTCAPSW caps{};
-        if (waveOutGetDevCapsW(0, &caps, sizeof(caps)) == MMSYSERR_NOERROR && caps.szPname[0])
-            put(8, caps.szPname, L"音频输出设备");
+        UINT count = waveOutGetNumDevs();
+        std::vector<std::wstring> lines;
+        for (UINT i = 0; i < count && lines.size() < 3; ++i)
+        {
+            WAVEOUTCAPSW caps{};
+            if (waveOutGetDevCapsW(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR || !caps.szPname[0])
+                continue;
+            std::wstring name = caps.szPname;
+            if (std::find(lines.begin(), lines.end(), name) == lines.end())
+                lines.push_back(std::move(name));
+        }
+        if (!lines.empty())
+        {
+            std::wstring value;
+            for (const auto& line : lines)
+            {
+                if (!value.empty()) value += L"\n";
+                value += line;
+            }
+            put(8, value, L"");
+        }
     }
 
     // 操作系统
@@ -1878,24 +1996,24 @@ static std::vector<HwTile> QueryHardware()
     if (!cpuName.empty())
     {
         std::wstring detail;
-        if (!cpuCores.empty()) detail += cpuCores + L" 核";
-        if (!cpuThreads.empty()) detail += (detail.empty() ? L"" : L" / ") + cpuThreads + L" 线程";
+        if (!cpuThreads.empty()) detail = cpuThreads + L" 线程";
         std::wstring ghz = FormatGHz(cpuMHz);
-        if (!ghz.empty()) detail += L" · " + ghz;
+        if (!ghz.empty()) detail += (detail.empty() ? L"" : L" · ") + ghz;
         if (!cpuSocket.empty()) detail += L" · " + cpuSocket;
-        set(1, cpuName, detail);
+        set(1, CpuBrandName(cpuName, cpuCores), detail);
     }
 
     // 主板
-    std::wstring boardProduct, boardDetail;
+    std::wstring boardMfr, boardProduct, boardVersion;
     WmiEach(services, L"SELECT Manufacturer,Product,Version FROM Win32_BaseBoard",
         [&](IWbemClassObject* o)
         {
             if (!boardProduct.empty()) return;
+            boardMfr = WmiText(o, L"Manufacturer");
             boardProduct = WmiText(o, L"Product");
-            boardDetail = TrimText(WmiText(o, L"Manufacturer") + L" " + WmiText(o, L"Version"));
+            boardVersion = WmiText(o, L"Version");
         });
-    set(2, boardProduct, boardDetail);
+    set(2, TrimText(boardMfr + L" " + boardProduct), boardVersion);
 
     // 内存
     unsigned long long memoryTotal = 0;
@@ -1911,26 +2029,30 @@ static std::vector<HwTile> QueryHardware()
         });
     if (memoryTotal > 0)
     {
-        std::wstring title = FormatBytes(memoryTotal);
+        std::wstring title = FormatMemorySize(memoryTotal);
         if (!memoryType.empty()) title += L" " + memoryType;
+        if (!memorySpeed.empty()) title += L" " + memorySpeed + L"MHz";
         std::wstring detail = std::to_wstring(memorySticks) + L" 条";
-        if (!memorySpeed.empty()) detail += L" · " + memorySpeed + L" MHz";
         set(3, title, detail);
     }
 
     // 显卡
     std::vector<std::wstring> gpuLines;
-    WmiEach(services, L"SELECT Name,AdapterRAM,DriverVersion FROM Win32_VideoController",
+    WmiEach(services, L"SELECT Name,AdapterRAM,AdapterCompatibility FROM Win32_VideoController",
         [&](IWbemClassObject* o)
         {
             if (gpuLines.size() >= 3) return;
             std::wstring name = WmiText(o, L"Name");
             if (name.empty() || IsVirtualGpuName(name)) return;
 
-            std::wstring meta = FormatBytes(ParseU64(WmiText(o, L"AdapterRAM")));
-            std::wstring driver = WmiText(o, L"DriverVersion");
-            if (!driver.empty())
-                meta += (meta.empty() ? L"" : L" · ") + std::wstring(L"驱动 ") + driver;
+            std::wstring meta;
+            if (IsIntegratedIntelGpu(name))
+                meta = L"共享显存";
+            else
+                meta = FormatMemorySize(ParseU64(WmiText(o, L"AdapterRAM")));
+            std::wstring vendor = WmiText(o, L"AdapterCompatibility");
+            if (vendor.empty()) vendor = GpuVendor(name);
+            if (!vendor.empty()) meta += (meta.empty() ? L"" : L" / ") + vendor;
 
             std::wstring line = name;
             if (!meta.empty()) line += L"（" + meta + L"）";
@@ -1948,35 +2070,28 @@ static std::vector<HwTile> QueryHardware()
     }
 
     // 硬盘
-    unsigned long long diskTotal = 0;
-    int diskCount = 0;
-    std::wstring diskName, diskMedia;
-    WmiEach(services, L"SELECT Model,Size,MediaType FROM Win32_DiskDrive",
+    std::vector<std::wstring> diskLines;
+    WmiEach(services, L"SELECT Model,Size FROM Win32_DiskDrive",
         [&](IWbemClassObject* o)
         {
+            if (diskLines.size() >= 3) return;
             std::wstring model = WmiText(o, L"Model");
             if (model.empty()) return;
-            ++diskCount;
-            if (diskName.empty())
-            {
-                diskName = model;
-                diskMedia = WmiText(o, L"MediaType");
-            }
-            diskTotal += ParseU64(WmiText(o, L"Size"));
+            std::wstring size = FormatMemorySize(ParseU64(WmiText(o, L"Size")));
+            std::wstring line = model;
+            if (!size.empty()) line += L"（" + size + L"）";
+            if (std::find(diskLines.begin(), diskLines.end(), line) == diskLines.end())
+                diskLines.push_back(std::move(line));
         });
-    if (!diskName.empty())
+    if (!diskLines.empty())
     {
-        std::wstring detail = FormatBytes(diskTotal);
-        std::wstring lowerModel = Lower(diskName);
-        std::wstring lowerMedia = Lower(diskMedia);
-        if (lowerModel.find(L"ssd") != std::wstring::npos ||
-            lowerModel.find(L"nvme") != std::wstring::npos ||
-            lowerMedia.find(L"solid") != std::wstring::npos)
-            detail += L" · SSD";
-        else if (!diskMedia.empty())
-            detail += L" · HDD";
-        if (diskCount > 1) detail += L" · " + std::to_wstring(diskCount) + L" 块";
-        set(5, diskName, detail);
+        std::wstring value;
+        for (const auto& line : diskLines)
+        {
+            if (!value.empty()) value += L"\n";
+            value += line;
+        }
+        set(5, value, L"");
     }
 
     // 显示器
@@ -2002,32 +2117,48 @@ static std::vector<HwTile> QueryHardware()
     }
 
     // 网络
-    std::wstring netName, netIP, netMAC;
-    WmiEach(services, L"SELECT Description,IPAddress,MACAddress FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=TRUE",
+    std::vector<std::wstring> netLines;
+    WmiEach(services, L"SELECT Description FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=TRUE",
         [&](IWbemClassObject* o)
         {
-            if (!netName.empty()) return;
-            netName = WmiText(o, L"Description");
-            netIP = WmiText(o, L"IPAddress");
-            netMAC = WmiText(o, L"MACAddress");
+            if (netLines.size() >= 3) return;
+            std::wstring name = WmiText(o, L"Description");
+            if (name.empty()) return;
+            if (std::find(netLines.begin(), netLines.end(), name) == netLines.end())
+                netLines.push_back(std::move(name));
         });
-    if (!netName.empty())
+    if (!netLines.empty())
     {
-        std::wstring detail = netIP;
-        if (!netMAC.empty()) detail += (detail.empty() ? L"" : L" · ") + netMAC;
-        set(7, netName, detail);
+        std::wstring value;
+        for (const auto& line : netLines)
+        {
+            if (!value.empty()) value += L"\n";
+            value += line;
+        }
+        set(7, value, L"");
     }
 
     // 音频
-    std::wstring audioName, audioMfr;
-    WmiEach(services, L"SELECT Name,Manufacturer FROM Win32_SoundDevice",
+    std::vector<std::wstring> audioLines;
+    WmiEach(services, L"SELECT Name FROM Win32_SoundDevice",
         [&](IWbemClassObject* o)
         {
-            if (!audioName.empty()) return;
-            audioName = WmiText(o, L"Name");
-            audioMfr = WmiText(o, L"Manufacturer");
+            if (audioLines.size() >= 3) return;
+            std::wstring name = WmiText(o, L"Name");
+            if (name.empty()) return;
+            if (std::find(audioLines.begin(), audioLines.end(), name) == audioLines.end())
+                audioLines.push_back(std::move(name));
         });
-    set(8, audioName, audioMfr);
+    if (!audioLines.empty())
+    {
+        std::wstring value;
+        for (const auto& line : audioLines)
+        {
+            if (!value.empty()) value += L"\n";
+            value += line;
+        }
+        set(8, value, L"");
+    }
 
     // 操作系统
     std::wstring osCaption, osBuild, osArch;
@@ -2848,8 +2979,51 @@ static void DrawHardwarePanel()
     Line(panel.left + 24.0f, panel.top + 1.0f, panel.right - 24.0f, panel.top + 1.0f,
         Col(101, 226, 242, 85), 1.0f);
 
-    Text(L"本机硬件", g_fonts.cardTitle,
-        D2D1::RectF(452.0f, 232.0f, 760.0f, 260.0f), Col(236, 244, 255));
+    std::vector<HwTile> tiles;
+    {
+        std::lock_guard<std::mutex> lock(g_hwMutex);
+        tiles = g_hwTiles;
+    }
+    if (tiles.empty()) tiles = MakeHardwareTiles();
+
+    float cardX = 450.0f, cardY = 230.0f;
+    float cardGap = 12.0f;
+    float cardW = (1496.0f - cardX - cardGap * 2.0f) / 3.0f;
+    float cardH = 80.0f;
+
+    auto infoCard = [&](const D2D1_RECT_F& rect, const wchar_t* label,
+        const std::wstring& value, const std::wstring& detail, D2D1_COLOR_F accent)
+    {
+        FillRRect(rect, 12.0f, Col(19, 28, 46, 218));
+        StrokeRRect(rect, 12.0f, Col(255, 255, 255, 16), 1.0f);
+        Line(rect.left + 14.0f, rect.top + 1.0f, rect.right - 14.0f, rect.top + 1.0f,
+            Alpha(accent, 0.55f), 1.0f);
+        Text(label, g_fonts.hwLabel,
+            D2D1::RectF(rect.left + 14, rect.top + 10, rect.right - 12, rect.top + 26), accent);
+        Wrapped(value, g_fonts.hwTitle,
+            D2D1::RectF(rect.left + 14, rect.top + 26, rect.right - 12, rect.top + 58),
+            Col(232, 243, 255));
+        if (!detail.empty())
+            Text(detail, g_fonts.hwDetail,
+                D2D1::RectF(rect.left + 14, rect.top + 60, rect.right - 12, rect.top + 76),
+                Col(112, 132, 158));
+    };
+
+    std::wstring model = tiles[0].value;
+    bool hasBattery = tiles.size() > 11 && tiles[11].ready &&
+        tiles[11].value.find(L"未检测到") == std::wstring::npos;
+    if (hasBattery && model.find(L"笔记本") == std::wstring::npos) model += L" 笔记本";
+    infoCard(D2D1::RectF(cardX, cardY, cardX + cardW, cardY + cardH),
+        L"型号信息", model, L"", Col(101, 226, 242));
+    infoCard(D2D1::RectF(cardX + cardW + cardGap, cardY,
+        cardX + cardW * 2 + cardGap, cardY + cardH),
+        L"系统信息", tiles[9].value, tiles[9].detail, Col(96, 239, 142));
+    infoCard(D2D1::RectF(cardX + (cardW + cardGap) * 2, cardY,
+        cardX + cardW * 3 + cardGap * 2, cardY + cardH),
+        L"运行时间", FormatUptime(), L"系统已运行", Col(186, 137, 255));
+
+    Text(L"详细信息", g_fonts.sideGroup,
+        D2D1::RectF(452.0f, 326.0f, 700.0f, 348.0f), Col(220, 235, 250));
 
     std::wstring note = g_hwScanNote;
     if (g_hwScanning)
@@ -2858,11 +3032,10 @@ static void DrawHardwarePanel()
         note += std::wstring(static_cast<size_t>(3 - dots), L'·');
     }
     Text(note, g_fonts.homeFooter,
-        D2D1::RectF(820.0f, 234.0f, 1328.0f, 254.0f),
+        D2D1::RectF(800.0f, 330.0f, 1355.0f, 348.0f),
         g_hwScanning ? Col(101, 226, 242, 210) : Col(118, 136, 158, 190),
         DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-    // 重新检测按钮
     bool canRefresh = !g_hwScanning;
     float rh = g_hwRefreshHover;
     FillRRect(g_hwRefreshRect, 9.0f,
@@ -2872,19 +3045,6 @@ static void DrawHardwarePanel()
     Text(g_hwScanning ? L"检测中…" : L"重新检测", g_fonts.search, g_hwRefreshRect,
         canRefresh ? Col(196, 235, 246) : Col(103, 116, 137),
         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-
-    std::vector<HwTile> tiles;
-    {
-        std::lock_guard<std::mutex> lock(g_hwMutex);
-        tiles = g_hwTiles;
-    }
-    if (tiles.empty()) tiles = MakeHardwareTiles();
-
-    // 整机型号放在标题下方，正文用列表展示所有硬件
-    std::wstring subtitle = L"本机配置 · 自动读取";
-    if (!tiles.empty() && tiles[0].ready) subtitle = tiles[0].value;
-    Text(subtitle, g_fonts.homeFooter,
-        D2D1::RectF(452.0f, 262.0f, 820.0f, 282.0f), Col(110, 126, 150));
 
     struct HwRow
     {
@@ -2928,24 +3088,13 @@ static void DrawHardwarePanel()
     addRow(L"声卡", 8, true, L"音频输出设备");
     addRow(L"网卡", 7, true);
 
-    {
-        std::vector<std::wstring> systemLines;
-        if (tiles.size() > 9 && !tiles[9].value.empty())
-        {
-            std::wstring line = tiles[9].value;
-            if (!tiles[9].detail.empty()) line += L"  " + tiles[9].detail;
-            systemLines.push_back(std::move(line));
-        }
-        if (!systemLines.empty()) rows.push_back({ L"系统", std::move(systemLines) });
-    }
-
     const float labelX = 452.0f;
     const float valueX = 566.0f;
-    const float lineH = 22.0f;
-    const float rowGap = 8.0f;
-    float y = 300.0f;
+    const float lineH = 20.0f;
+    const float rowGap = 5.0f;
+    float y = 362.0f;
 
-    g_rt->PushAxisAlignedClip(D2D1::RectF(440.0f, 292.0f, 1506.0f, 750.0f),
+    g_rt->PushAxisAlignedClip(D2D1::RectF(440.0f, 354.0f, 1506.0f, 748.0f),
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     int rowIndex = 0;
     for (const auto& row : rows)
@@ -4361,6 +4510,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         CreateDeviceResources();
         InitHardwareTiles();
         StartHardwareScan();
+        SetTimer(hWnd, 2, 1000, nullptr);
 
         StartAnimation();
         break;
@@ -4642,6 +4792,12 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 
     case WM_TIMER:
     {
+        if (wParam == 2)
+        {
+            if (g_page == Page::Home)
+                InvalidateRect(hWnd, nullptr, FALSE);
+            break;
+        }
         if (wParam != 1) break;
 
         auto now = std::chrono::steady_clock::now();
@@ -4712,6 +4868,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_cancel.reset();
         }
         if (g_hwThread.joinable()) g_hwThread.join();
+        KillTimer(hWnd, 2);
         StopAnimation();
         DiscardDeviceResources();
         DestroyFonts();
