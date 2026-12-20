@@ -2347,7 +2347,7 @@ static void RebuildLibrary()
             g_cards.push_back({&item, Lower(std::move(search)), Summary(item)});
             auto series = SeriesLabel(item);
             ++grouped[item.form_factor][series];
-            if (!g_cpu && item.brand == L"NVIDIA") {
+            if (!g_cpu) {
                 auto& year = latestYear[item.form_factor][series];
                 year = std::max(year, item.release_year);
             }
@@ -2373,7 +2373,7 @@ static void RebuildLibrary()
                     return oa != ob ? oa < ob : a.first < b.first;
                 });
         }
-        else if (g_brands[g_brand].name == L"NVIDIA")
+        else
         {
             const auto& years = latestYear.at(side.form);
             // The map already orders tied and undated series by name.
