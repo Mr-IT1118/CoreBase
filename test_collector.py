@@ -9,7 +9,7 @@ import types
 import unittest
 from contextlib import closing, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import collector
 import database
@@ -279,6 +279,48 @@ class AmdTests(unittest.TestCase):
 
 
 class ExistingVendorTests(unittest.TestCase):
+    def test_catalog_fallback_is_reported_as_partial(self):
+        for brand, model in (("amd", "Radeon RX 5500 XT"), ("intel", "Arc B580")):
+            with self.subTest(brand=brand), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                entry = {"model": model, "series": "Example", "form_factor": "Desktop",
+                         "memory": "8 GB GDDR6", "bus": "128-bit", "source_url": f"https://www.{brand}.com/"}
+                (root / f"{brand}_catalog.json").write_text(json.dumps([entry]), encoding="utf-8")
+                with patch.dict(sys.modules, {"playwright.sync_api": MagicMock()}), \
+                     patch.object(collector, "__file__", str(root / "collector.py")), \
+                     patch.object(collector, "collect_" + brand, side_effect=RuntimeError("offline")), \
+                     self.assertLogs(collector.LOG, level="WARNING"), redirect_stdout(io.StringIO()):
+                    report = {}
+                    rows = collector.collect_gpus([brand], report=report)
+                self.assertEqual(len(rows), 1)
+                details = report["brands"][brand]
+                self.assertEqual(details["status"], "partial")
+                self.assertEqual(details["skipped"], [f"{brand}: RuntimeError: offline"])
+
+    def test_arc_pro_workstation_model_number(self):
+        for number in ("A60", "Pro A60"):
+            with self.subTest(number=number):
+                rows = collector.parse_intel([table([
+                    ["Vertical Segment", "Workstation"], ["Model Number", number],
+                    ["Memory", "12 GB GDDR6"], ["Graphics Memory Interface", "192 bit"],
+                ])], "https://www.intel.com/products/sku/123/graphics/specifications.html")
+                self.assertEqual(rows[0]["model"], "Intel Arc Pro A60 [12 GB GDDR6]")
+                self.assertEqual(rows[0]["form_factor"], "Workstation")
+
+    def test_catalog_merge_uses_variant_identity_and_preserves_unmatched_sku(self):
+        url = "https://www.intel.com/"
+        row, = collector.records("intel", "Intel Arc A770", "16 GB GDDR6", "256-bit", url,
+                                 identity="sku-123", specs={"tdp_w": 225})
+        other, = collector.records("intel", "Intel Arc A770", "8 GB GDDR6", "256-bit", url,
+                                   identity="sku-456")
+        key = database._normalize("GPU", row)["product_id"]
+        catalog = dict(row, product_id=key, model="Arc A770 [16 GB GDDR6]", tdp_w=200,
+                       release_year=2022, series="Arc A-Series", form_factor="Desktop")
+        result = collector.merge_gpu_catalog("intel", [dict(row, series="Other"), other], [catalog])
+        self.assertEqual(result, [dict(catalog, tdp_w=225), other])
+        with self.assertRaisesRegex(ValueError, "Conflicting product ID"):
+            collector.merge_gpu_catalog("intel", [row, dict(row, tdp_w=250)], [catalog])
+
     def test_nvidia_capacity_width_pairing(self):
         rows, _ = collector.parse_nvidia([table([
             ["", "GeForce RTX 3080", "GeForce RTX 5060 Ti"],

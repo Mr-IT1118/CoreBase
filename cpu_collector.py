@@ -37,7 +37,8 @@ FORMS = {
     "mobile": "Mobile", "laptops": "Mobile", "notebook": "Mobile", "handheld": "Mobile",
     "workstation": "Workstation", "workstations": "Workstation", "mobile workstations": "Mobile",
 }
-UNSUPPORTED = {"server", "embedded", "communications", "networking"}
+UNSUPPORTED = {"server", "embedded", "communications", "networking",
+               "edge", "iot", "automotive", "industrial", "retail"}
 
 # Only links inside the product table are SKU candidates. Hidden rows are included.
 DIRECTORY_JS = """() => {
@@ -211,7 +212,7 @@ def intel_record(name, url, pairs):
         return next((data[k] for k in labels if data.get(k)), None)
 
     segment = (get("vertical segment") or "").casefold()
-    if segment in UNSUPPORTED:
+    if segment and segment not in FORMS:
         return None
     if not get("processor number") and not get("total cores", "# of cores"):
         raise ValueError("Expected Intel CPU specifications")
@@ -327,7 +328,10 @@ def intel_batches(page, refresh=False, limit=None):
                 continue
             fetched += 1
             try:
-                row = intel_detail(page, entry["name"], url)
+                name = entry["name"]
+                if "-with-ipu" in url.casefold() and "ipu" not in name.casefold():
+                    name += " (with IPU)"
+                row = intel_detail(page, name, url)
                 if row:
                     # A known SKU may acquire a different catalog display name.
                     # CPU primary keys depend on that name, so retain stored identity.

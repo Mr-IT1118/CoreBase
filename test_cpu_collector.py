@@ -47,6 +47,29 @@ class AmdCpuTests(unittest.TestCase):
 
 
 class IncrementalTests(unittest.TestCase):
+    def test_intel_nonclient_segments_and_missing_segment(self):
+        specs = [("Total Cores", "8")]
+        for segment in ("Edge", "IoT", "Automotive", "Industrial", "Retail", "Other"):
+            with self.subTest(segment=segment):
+                self.assertIsNone(cpu.intel_record("Core RE", "", [("Vertical Segment", segment), *specs]))
+        with self.assertRaisesRegex(ValueError, "form factor"):
+            cpu.intel_record("Core RE", "https://www.intel.com/", specs)
+
+    def test_intel_ipu_sku_gets_a_distinct_persisted_identity(self):
+        root = "https://www.intel.com/content/www/us/en/ark/products/sku/"
+        entries = [{"id": sku, "url": root + sku + "/" + slug + "/specifications.html", "name": "Intel Core Demo"}
+                   for sku, slug in (("123", "demo"), ("456", "demo-with-ipu"))]
+        def detail(page, name, url):
+            return cpu.intel_record(name, url, [("Total Cores", "8"), ("Vertical Segment", "Desktop")])
+
+        with patch.object(cpu, "intel_inventory", return_value=(set(), {}, {})), \
+             patch.object(cpu, "intel_series", return_value={"directory": "Core"}), \
+             patch.object(cpu, "intel_directory", return_value=entries), \
+             patch.object(cpu, "intel_detail", side_effect=detail):
+            batch, = cpu.intel_batches(None)
+            self.assertEqual(batch.errors, [])
+            self.assertEqual([r["product_id"] for r in batch.rows], ["intel-core-demo", "intel-core-demo-with-ipu"])
+
     def test_intel_cached_sku_is_not_visited_twice(self):
         url = "https://www.intel.com/content/www/us/en/ark/products/sku/123/example/specifications.html"
         entry = {"name": "Intel Core example", "id": "123", "url": url}

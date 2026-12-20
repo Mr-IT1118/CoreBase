@@ -71,7 +71,7 @@ def _slug(model):
     return value
 
 
-DATACENTER_MODEL = re.compile(r"^(?:(GH|GB|H|B|A|L|V|P|T)\d{1,3}|(Tesla))\b", re.I)
+DATACENTER_MODEL = re.compile(r"^(?:(GH|GB|H|B|A|L|V|P)\d{1,3}[A-Z]?|(T)\d{1,2}|(Tesla))\b", re.I)
 
 
 def capacity_unit(size_mb):
@@ -81,16 +81,38 @@ def capacity_unit(size_mb):
 def _series(model, brand):
     match = DATACENTER_MODEL.match(model) if brand == "NVIDIA" else None
     if match:
-        return (match[1].upper() if match[1] else "Tesla") + " Series"
+        prefix = match[1] or match[2]
+        return (prefix.upper() if prefix else "Tesla") + " Series"
     patterns = (
         (r"GeForce (RTX|GTX) (\d{2})\d{2}", r"GeForce \1 \2 Series"),
         (r"GeForce ([89])\d{3}\b", r"GeForce \1 Series"),
         (r"GeForce (?:GTX|GTS|GT) ([2-7])\d{2}\b", r"GeForce \g<1>00 Series"),
         (r"GeForce GTX 9\d{2}\b", "GeForce GTX 900 Series"),
+        (r"GeForce GT 10\d{2}\b", "GeForce GTX 10 Series"),
+        (r"GeForce 210\b", "GeForce 200 Series"),
+        (r"\bTITAN\b", "TITAN Series"),
+        (r"^Quadro FX\b", "Quadro FX Series"),
+        (r"^Quadro RTX\b", "Quadro RTX Series"),
+        (r"^Quadro ([KMPT])\d{3,4}\b", r"Quadro \1 Series"),
+        (r"^T(?:400|600|1000)\b", "Quadro T Series"),
+        (r"^Quadro GP\d+\b", "Quadro P Series"),
+        (r"^Quadro \d{4}\b", "Quadro Series"),
+        (r"^RTX A\d{3,4}\b", "RTX A Series"),
+        (r"^RTX \d{4} (?:SFF )?Ada\b", "RTX Ada Series"),
+        (r"^RTX PRO\b", "RTX PRO Series"),
+        (r"Instinct MI\d+", "Instinct MI Series"),
+        (r"Radeon PRO W(\d)\d{3}\b", r"Radeon PRO W\g<1>000 Series"),
+        (r"Radeon PRO WX\b", "Radeon PRO WX Series"),
+        (r"Radeon Pro Duo\b", "Radeon R9"),
+        (r"Radeon VII\b", "Radeon VII Series"),
+        (r"Radeon HD (\d)\d{3}\b", r"Radeon HD \g<1>000 Series"),
+        (r"Radeon ([56])\d{2}\b", r"Radeon \g<1>00 Series"),
         (r"Radeon RX (\d)\d{3}", r"Radeon RX \g<1>000 Series"),
         (r"Radeon RX (\d)\d{2}\b", r"Radeon RX \g<1>00 Series"),
         (r"(Radeon (?:R[579]|HD|RX Vega))\b", r"\1"),
         (r"Arc ([AB])\d{3}", r"Arc \1-Series"),
+        (r"Arc Pro\b", "Arc Pro Series"),
+        (r"Data Center GPU (Flex|Max)\b", r"Data Center GPU \1 Series"),
     )
     for pattern, template in patterns:
         match = re.search(pattern, model, re.I)
@@ -100,11 +122,14 @@ def _series(model, brand):
 
 
 def _gpu_form(model, brand):
-    if brand == "NVIDIA" and DATACENTER_MODEL.match(model):
+    if ((brand == "NVIDIA" and DATACENTER_MODEL.match(model))
+            or (brand == "AMD" and re.search(r"\bInstinct\b", model, re.I))
+            or (brand == "Intel" and re.search(r"\bData Center GPU\b", model, re.I))):
         return "Data Center"
     if re.search(r"\b(laptop|notebook|mobile|M\d{3}X?|\d{3,4}M(?:X)?)\b", model, re.I):
         return "Mobile"
-    if re.search(r"\b(Quadro|Radeon Pro|Arc Pro|RTX A\d{3,4}|RTX PRO)\b", model, re.I):
+    if re.search(r"\b(Quadro|Radeon Pro|Arc Pro|RTX A\d{3,4}|RTX PRO|RTX \d{4} (?:SFF )?Ada|"
+                 r"^T(?:400|600|1000))\b", model, re.I):
         return "Workstation"
     return None
 
@@ -157,7 +182,9 @@ def _normalize(category, record, existing=None):
             row.setdefault("compute_unit_type", COMPUTE_TYPES[brand])
         row.setdefault("series", _series(model, brand))
         row.setdefault("form_factor", known.get("form_factor") or _gpu_form(model, brand))
-        key = f"{brand.lower()}-{_slug(model)}-{size}{unit.lower()}-{kind.lower()}"
+        # The 9800 GTX and GTX+ shipped with the same capacity and memory type.
+        identity = "GeForce 9800 GTX Plus" if model.casefold() == "geforce 9800 gtx+" else model
+        key = f"{brand.lower()}-{_slug(identity)}-{size}{unit.lower()}-{kind.lower()}"
     else:
         key = f"{brand.lower()}-{_slug(model)}"
     row.update(brand=brand, model=f"{brand} {model}", product_id=key)

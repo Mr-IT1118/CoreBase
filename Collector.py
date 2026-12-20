@@ -536,11 +536,14 @@ def parse_intel(tables, source_url):
     def get(*labels):
         return next((data[k] for k in labels if data.get(k)), None)
 
-    if get("vertical segment") != "Desktop":
-        raise ValueError("Intel product is not confirmed as a desktop GPU")
+    segment = get("vertical segment")
+    if segment not in {"Desktop", "Workstation"}:
+        raise ValueError("Expected a desktop or workstation Intel GPU")
     model = get("model number") or ""
-    if not re.fullmatch(r"[A-Z]\d{3}", model):
-        raise ValueError("Intel desktop model number was not found")
+    if not re.fullmatch(r"(?:Pro\s+)?[A-Z]\d{2,3}", model):
+        raise ValueError("Intel GPU model number was not found")
+    if segment == "Workstation" and not model.startswith("Pro "):
+        model = "Pro " + model
     sku = re.search(r"/sku/(\d+)/", source_url)
     if not sku:
         raise ValueError("Intel SKU was not found in the source URL")
@@ -562,7 +565,8 @@ def parse_intel(tables, source_url):
     }
     return records("intel", f"Intel Arc {model}", memory,
                    get("graphics memory interface") or "", source_url,
-                   identity="sku-" + sku.group(1), specs=specs)
+                   identity="sku-" + sku.group(1), specs=specs,
+                   extra_fields={"form_factor": segment} if segment == "Workstation" else None)
 
 
 @contextmanager
@@ -617,7 +621,16 @@ def wait_for_tables(page, label):
 
 
 def load_nvidia_catalog(path=None):
-    path = CATALOG_PATH if path is None else path
+    return load_gpu_catalog("nvidia", CATALOG_PATH if path is None else path)
+
+
+def load_gpu_catalog(brand, path=None, *, missing_ok=False):
+    if brand not in COMPUTE_UNIT_TYPES:
+        raise ValueError(f"Unknown GPU brand: {brand}")
+    if path is None:
+        path = CATALOG_PATH if brand == "nvidia" else Path(__file__).with_name(f"{brand}_catalog.json")
+    if missing_ok and not Path(path).exists():
+        return [], []
     try:
         entries = Path(path).read_text(encoding="utf-8")
         entries = json.loads(entries)
@@ -652,7 +665,7 @@ def load_nvidia_catalog(path=None):
                 types = (int, float) if field == "bandwidth_gbps" else (int,)
                 if value is not None and (type(value) not in types or not 0 < value < 2**63):
                     raise ValueError(f"invalid {field}")
-            parsed = records("nvidia", entry["model"], entry["memory"], entry.get("bus"),
+            parsed = records(brand, entry["model"], entry["memory"], entry.get("bus"),
                              entry["source_url"], specs=entry, require_bus=form != "Data Center",
                              extra_fields={"series": entry["series"], "form_factor": form})
             if len(parsed) != 1:
@@ -667,6 +680,26 @@ def load_nvidia_catalog(path=None):
         seen.add(row["product_id"])
         rows.append(row)
     return rows, skipped
+
+
+def merge_gpu_catalog(brand, live_rows, catalog_rows):
+    if brand not in COMPUTE_UNIT_TYPES:
+        raise ValueError(f"Unknown GPU brand: {brand}")
+    catalog = {row["product_id"]: row for row in catalog_rows}
+    live = {}
+    for row in live_rows:
+        key = row["product_id"]
+        canonical = _normalize("GPU", row)["product_id"] if catalog else key
+        if canonical in catalog:
+            key = canonical
+            base = catalog[key]
+            row = {**base, **{k: v for k, v in row.items() if v is not None},
+                   "product_id": key, "model": base["model"],
+                   "series": base["series"], "form_factor": base["form_factor"]}
+        if key in live and live[key] != row:
+            raise ValueError(f"Conflicting product ID: {key}")
+        live[key] = row
+    return list((catalog | live).values())
 
 
 def merge_nvidia(live_rows, catalog_rows):
@@ -750,7 +783,7 @@ def collect_intel(page):
         "nodes => nodes.map(a => ({name: a.textContent, url: a.href}))"
     )
     urls = list(dict.fromkeys(link["url"] for link in links
-                            if re.fullmatch(r"Intel Arc [A-Z]\d{3} Graphics", clean(link["name"]))
+                            if re.fullmatch(r"Intel Arc (?:Pro )?[A-Z]\d{2,3} Graphics", clean(link["name"]))
                             and urlparse(link["url"]).hostname == "www.intel.com"))
     if not urls or len(urls) > 50:
         raise ValueError("Intel desktop product list is empty or unexpectedly large")
@@ -767,7 +800,7 @@ def collect_intel(page):
 
 
 def collect_gpus(brands=None, headless=True, *, report=None):
-    """Called by your existing CoreBase.py. Returns only validated live records."""
+    """Collect and merge validated GPU variants from official pages and bundled catalogs."""
     handlers = {"nvidia": collect_nvidia, "amd": collect_amd, "intel": collect_intel}
     selected = list(handlers) if brands is None else list(brands)
     if not selected or any(name not in handlers for name in selected):
@@ -782,8 +815,19 @@ def collect_gpus(brands=None, headless=True, *, report=None):
             started = datetime.now(timezone.utc).isoformat()
             print(f"[CoreBase] Collecting {brand.upper()} ...", flush=True)
             try:
-                with collector_page(p, brand, headless) as page:
-                    rows, warnings = handlers[brand](page)
+                catalog, catalog_warnings = (load_gpu_catalog(brand, missing_ok=True)
+                                             if brand in ("amd", "intel") else ([], []))
+                try:
+                    with collector_page(p, brand, headless) as page:
+                        rows, warnings = handlers[brand](page)
+                except Exception as exc:
+                    if not catalog:
+                        raise
+                    rows, warnings = catalog, [f"{brand}: {type(exc).__name__}: {exc}"]
+                else:
+                    if catalog:
+                        rows = merge_gpu_catalog(brand, rows, catalog)
+                warnings = [*catalog_warnings, *warnings]
                 staged = {}
                 for row in rows:
                     previous = staged.get(row["product_id"], output.get(row["product_id"]))

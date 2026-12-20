@@ -1,4 +1,4 @@
-"""Validate the shipped NVIDIA catalog and its database/search identities offline."""
+"""Validate the shipped GPU catalogs and their database/search identities offline."""
 import tempfile
 import unittest
 from datetime import date
@@ -39,6 +39,58 @@ class ShippedCatalogTests(unittest.TestCase):
             "nvidia-tesla-v100-sxm2-16gb-hbm2", "nvidia-a100-sxm4-80gb-hbm2e",
         }
         self.assertEqual(required - keys, set())
+
+    def test_shipped_catalogs_round_trip_and_search(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(database, "DB_PATH", Path(folder) / "gpu.db"):
+            for brand, minimum in (("nvidia", 185), ("amd", 65), ("intel", 17)):
+                rows, skipped = collector.load_gpu_catalog(brand)
+                self.assertEqual(skipped, [])
+                self.assertGreaterEqual(len(rows), minimum)
+                keys = {r["product_id"] for r in rows}
+                self.assertEqual(len(keys), len(rows))
+                for row in rows:
+                    stored = database._normalize("GPU", row)
+                    with self.subTest(key=row["product_id"]):
+                        self.assertEqual(stored["product_id"], row["product_id"])
+                        name = stored["model"].removeprefix(stored["brand"] + " ")
+                        self.assertEqual(database._series(name, stored["brand"]), row["series"])
+                        self.assertLessEqual(2006, row["release_year"])
+                        self.assertLessEqual(row["release_year"], date.today().year)
+                database.save_gpus(rows, brand=brand)
+                self.assertEqual({r["product_id"] for r in database.get_gpus(None)
+                                  if r["brand"].lower() == brand}, keys)
+
+            for query, expected in {
+                "GTX 960": {"nvidia-geforce-gtx-960-2gb-gddr5", "nvidia-geforce-gtx-960-4gb-gddr5"},
+                "GTX 980 Ti": {"nvidia-geforce-gtx-980-ti-6gb-gddr5"},
+                "GTX 1060": {f"nvidia-geforce-gtx-1060-{gb}gb-gddr5" for gb in (3, 5, 6)},
+                "1080 Ti": {"nvidia-geforce-gtx-1080-ti-11gb-gddr5x"},
+                "750 Ti": {"nvidia-geforce-gtx-750-ti-4gb-gddr5"},
+                "7900 XTX": {"amd-radeon-rx-7900-xtx-24gb-gddr6"},
+                "7900 XT": {"amd-radeon-rx-7900-xt-20gb-gddr6"},
+                "5500 XT": {f"amd-radeon-rx-5500-xt-{gb}gb-gddr6" for gb in (4, 8)},
+                "Fury X": {"amd-radeon-r9-fury-x-4gb-hbm"},
+                "Arc Pro A60": {"intel-arc-pro-a60-12gb-gddr6"},
+            }.items():
+                with self.subTest(query=query):
+                    self.assertTrue(expected <= {r["product_id"] for r in database.search_hardware(query)})
+
+    def test_classification_without_catalog_metadata(self):
+        cases = [
+            ("NVIDIA", "L40S", "L Series", "Data Center"),
+            ("NVIDIA", "A10G", "A Series", "Data Center"),
+            ("NVIDIA", "T4", "T Series", "Data Center"),
+            ("NVIDIA", "T400", "Quadro T Series", "Workstation"),
+            ("NVIDIA", "RTX 4000 SFF Ada Generation", "RTX Ada Series", "Workstation"),
+            ("AMD", "Instinct MI210", "Instinct MI Series", "Data Center"),
+            ("AMD", "Radeon HD 8590M", "Radeon HD", "Mobile"),
+            ("AMD", "Radeon 535", "Radeon 500 Series", None),
+            ("Intel", "Data Center GPU Flex 170", "Data Center GPU Flex Series", "Data Center"),
+        ]
+        for brand, model, series, form in cases:
+            with self.subTest(brand=brand, model=model):
+                self.assertEqual(database._series(model, brand), series)
+                self.assertEqual(database._gpu_form(model, brand), form)
 
     def test_all_four_hopper_variants_merge_with_online_specs(self):
         types = {(collector._model_name(r["model"]), r["vram_mb"]): r["vram_type"]
