@@ -1132,6 +1132,16 @@ static std::wstring SeriesLabel(const corebase::HardwareItem& item)
     if (g_cpu && item.brand == L"AMD") return SimplifyAmdCpuSeries(item.series);
 
     std::wstring label = Series(item);
+    bool keepGtx = label.find(L"GTX 16") != std::wstring::npos ||
+        label.find(L"GTX 10") != std::wstring::npos;
+    if (!keepGtx)
+    {
+        label = ReplaceAll(label, L"GTX ", L"");
+        label = ReplaceAll(label, L"GTX-", L"");
+        label = ReplaceAll(label, L"GTX", L"");
+    }
+    while (!label.empty() && label.front() == L' ') label.erase(label.begin());
+    while (!label.empty() && label.back() == L' ') label.pop_back();
     label = ReplaceAll(label, L"-Series", L" 系列");
     label = ReplaceAll(label, L"-series", L" 系列");
     label = ReplaceAll(label, L" Series", L" 系列");
@@ -2347,7 +2357,7 @@ static void RebuildLibrary()
             g_cards.push_back({&item, Lower(std::move(search)), Summary(item)});
             auto series = SeriesLabel(item);
             ++grouped[item.form_factor][series];
-            if (!g_cpu) {
+            if (!g_cpu && item.brand == L"NVIDIA") {
                 auto& year = latestYear[item.form_factor][series];
                 year = std::max(year, item.release_year);
             }
@@ -2373,7 +2383,7 @@ static void RebuildLibrary()
                     return oa != ob ? oa < ob : a.first < b.first;
                 });
         }
-        else
+        else if (g_brands[g_brand].name == L"NVIDIA")
         {
             const auto& years = latestYear.at(side.form);
             // The map already orders tied and undated series by name.
