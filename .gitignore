@@ -2,3 +2,21 @@
 .vs/
 
 .ai/
+.idea/
+.ai-runs/
+__pycache__/
+*.py[cod]
+*.aps
+*.db-shm
+*.db-wal
+*.db-journal
+/build/
+/dist/
+/backups/
+/备份/
+/collector_report.json
+.venv/
+venv/
+/CoreBase
+/Untitled-1.cpp
+/scratch_*.py

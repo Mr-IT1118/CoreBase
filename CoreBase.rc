@@ -2,3 +2,13 @@
 IDB_PNG3 RCDATA "assets/nvidia.png"
 IDB_PNG2 RCDATA "assets/intel.png"
 IDB_PNG1 RCDATA "assets/amd.png"
+#ifdef COREBASE_RELEASE
+201 RCDATA "build/seed.db"
+202 RCDATA "collector.py"
+203 RCDATA "database.py"
+204 RCDATA "cpu_collector.py"
+205 RCDATA "crawler_bridge.py"
+206 RCDATA "amd_catalog.json"
+207 RCDATA "intel_catalog.json"
+208 RCDATA "nvidia_catalog.json"
+#endif

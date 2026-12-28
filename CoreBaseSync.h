@@ -25,20 +25,17 @@ inline std::vector<fs::path> PythonPaths(const fs::path& root) {
             paths.push_back(std::move(p));
     };
     add(Env(L"COREBASE_PYTHON"));
-    for (const auto& dir : {root, fs::current_path()})
+    for (const auto& dir : {root})
         for (auto venv : {L".venv", L"venv"}) add(dir / venv / L"Scripts/python.exe");
     auto active = Env(L"VIRTUAL_ENV");
     if (!active.empty()) add(fs::path(active) / L"Scripts/python.exe");
     for (auto name : {L"py.exe", L"python.exe"}) {
         wchar_t found[32768];
-        DWORD n = SearchPathW(nullptr, name, nullptr, 32768, found, nullptr);
+        DWORD n = SearchPathW(Env(L"PATH").c_str(), name, nullptr, 32768, found, nullptr);
         if (n && n < 32768) add(found);
     }
     auto windows = Env(L"WINDIR");
     if (!windows.empty()) add(fs::path(windows) / L"py.exe");
-    add(L"G:\\Python\\python.exe");
-    add(L"I:\\python\\python.exe");
-    add(L"I:\\Pyhton\\python.exe");
     return paths;
 }
 // Each child joins the job before its first instruction. Closing the window

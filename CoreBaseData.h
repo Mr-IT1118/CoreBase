@@ -16,6 +16,11 @@
 
 namespace corebase {
 namespace fs = std::filesystem;
+}
+#ifdef COREBASE_RELEASE
+#include "PackagedData.h"
+#endif
+namespace corebase {
 
 // SQLite renders numeric columns losslessly enough for display. An empty value
 // represents an unavailable specification, while a stored zero remains L"0".
@@ -83,6 +88,9 @@ inline std::wstring FromUtf8(const std::string& s) {
     return result;
 }
 inline fs::path FindDatabase() {
+#ifdef COREBASE_RELEASE
+    return PackagedDatabase();
+#else
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     auto folder = fs::path(exe).parent_path();
@@ -91,6 +99,7 @@ inline fs::path FindDatabase() {
         if (fs::is_regular_file(path)) return path;
     }
     throw std::runtime_error("未找到 hardware.db");
+#endif
 }
 
 namespace detail {
